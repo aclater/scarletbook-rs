@@ -152,7 +152,7 @@ fn builders_keep_every_field() {
 /// exactly instead, or provisionally from what the probes found; the positions are a
 /// straight read's either way.
 #[test]
-#[cfg_attr(miri, ignore = "reads thousands of sectors")]
+#[cfg_attr(miri, ignore = "reads thousands of sectors; builders_keep_every_field covers the option")]
 fn max_probes_caps_each_search() {
     let img = image(&frames(1000), 1000, Vec::new());
     let mut plain = Disc::open(Cursor::new(img.clone())).unwrap();
