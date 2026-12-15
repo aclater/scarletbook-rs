@@ -1,0 +1,1 @@
+| 2026-12-15 | serde and serde_json updates in Cargo.lock (#471) | Lockfile only: serde, serde_core and serde_derive 1.0.229 → 1.0.230, serde_json 1.0.154 → 1.0.157, for RustSec advisories reported by cargo-deny. RustSec advisory pages only. No new SACD sources consulted. |
