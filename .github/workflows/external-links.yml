@@ -58,7 +58,7 @@ jobs:
             --exclude-path 'corpus/README\.md$'
             --exclude '^https?://github\.com/aclater/(sacd|dsd-toolbox|sacdfs|pysacd|beets-pysacd)([/?#]|$)'
             --exclude '(pysacd|sacdfs|dsd-toolbox)'
-            --exclude '^https://doi\.org/10\.(1145|1093|1002|1137)/'
+            --exclude '^https://doi\.org/10\.(1109|1145|1093|1002|1137)/'
             --exclude '^http://www\.concentric\.net/~Ttwang/tech/inthash\.htm$'
             --exclude '^https://web\.archive\.org/cdx/search/cdx$'
             --accept '200..=299,429,503'
