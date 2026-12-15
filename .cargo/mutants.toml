@@ -10,6 +10,10 @@ examine_globs = [
     "crates/scarletbook/src/dst.rs",
 ]
 
+# Build and test with every feature: code behind `parallel` is otherwise never compiled, so its
+# mutants would all be reported as missed.
+all_features = true
+
 # One process per test, the test binaries in parallel: several times faster than `cargo test`
 # here, where a few binaries take most of the time.
 test_tool = "nextest"
