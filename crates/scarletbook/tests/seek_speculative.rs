@@ -159,6 +159,7 @@ fn max_probes_caps_each_search() {
     let mut disc = Disc::open(Cursor::new(img)).unwrap();
     assert_eq!(options().with_max_probes(2).max_probes, 2);
     disc.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options().with_max_probes(2))).unwrap();
+    let mut most = Vec::new();
     for first in (100..1000).step_by(97) {
         let end = (first + 14).min(1000);
         let c = plain
@@ -171,8 +172,12 @@ fn max_probes_caps_each_search() {
         assert_eq!(got, want, "first {first}");
         if let ResumedFrom::Speculative { probes, .. } = c.resumed_from() {
             assert!(probes <= 2, "first {first}: {probes} probes");
+            most.push(probes);
         }
     }
+    // Speculative readings were made, and some of them used every probe allowed.
+    assert!(!most.is_empty(), "no reading was speculative");
+    assert_eq!(most.iter().max(), Some(&2), "{most:?}");
 }
 
 /// A frame numbered within the range, accepted before `L`, makes the provisional reading

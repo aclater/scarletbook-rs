@@ -760,6 +760,16 @@ fn a_frame_past_the_maximum_is_discarded() {
     let (frames, malformed, _) = demux_with(2, &sectors, None);
     assert_eq!(frames, vec![(1, 10, None)]);
     assert_eq!(malformed, 1, "only the sector that took frame 0 past the maximum");
+    // Frame 0 at exactly 65 536 bytes (2 000 + 31 x 2 000 + 1 536, 33 sectors where its
+    // record counts 32) is not past the maximum: no sector is malformed, and the frame is
+    // discarded at the next frame's start for its sector count.
+    let mut sectors = vec![dst_sector(Some((0, 31)), 2000)];
+    sectors.extend((0..31).map(|_| dst_sector(None, 2000)));
+    sectors.push(dst_sector(None, 1536));
+    sectors.push(dst_sector(Some((1, 1)), 10));
+    let (frames, malformed, _) = demux_with(2, &sectors, None);
+    assert_eq!(frames, vec![(1, 10, None)]);
+    assert_eq!(malformed, 0, "a frame of exactly the maximum is not malformed");
 }
 
 /// An unreadable sector (`Demuxer::push_unreadable`, #435) loses the frames it holds part
