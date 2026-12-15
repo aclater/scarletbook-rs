@@ -72,12 +72,20 @@ jobs:
           rc=0
           timeout --signal=INT 300m cargo mutants --package scarletbook --shard "$shard/16" \
             --sharding round-robin --jobs 2 --cargo-arg=--locked --no-shuffle || rc=$?
-          # A missed mutant (exit 2) fails the job: it is not in the skip list, so it is new.
-          # Timeouts (3) and running out of time (124) only warn.
+          # Exit codes: 2 missed, 3 timeouts, 124 out of time; anything else is an error. Any
+          # missed mutant fails the job (it is not in the exclusions, so it is new), whatever the
+          # exit code, since timeouts or running out of time would otherwise hide it.
           case $rc in
-            3) echo "::warning::some mutants timed out (mutants.out/timeout.txt)"; rc=0 ;;
-            124) echo "::warning::out of time: the report covers part of the shard"; rc=0 ;;
+            0 | 2) ;;
+            3) echo "::warning::some mutants timed out (mutants.out/timeout.txt)" ;;
+            124) echo "::warning::out of time: the report covers part of the shard" ;;
+            *) echo "::error::cargo mutants failed (exit $rc)" ;;
           esac
+          case $rc in 0 | 2 | 3 | 124) rc=0 ;; esac
+          if [[ -s mutants.out/missed.txt ]]; then
+            echo "::error::$(wc -l < mutants.out/missed.txt) missed mutants (mutants.out/missed.txt)"
+            rc=1
+          fi
           {
             echo '```'
             for f in caught missed timeout unviable; do
