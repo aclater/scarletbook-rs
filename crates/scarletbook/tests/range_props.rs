@@ -11,7 +11,9 @@ use std::io::Cursor;
 use common::{PFrame, Spec, TrackSpec, pack};
 use proptest::prelude::*;
 use scarletbook::audio::FRAME_BYTES_PER_CHANNEL;
-use scarletbook::{AudioFrame, CursorOptions, Disc, Error, FrameSpan, FrameStatus, Slot, TrackAudioCursor};
+use scarletbook::{
+    AudioFrame, CursorOptions, Disc, Error, FrameSpan, FrameStatus, IndexOptions, Slot, TrackAudioCursor,
+};
 
 fn config() -> ProptestConfig {
     if cfg!(miri) {
@@ -335,4 +337,26 @@ fn continuing_across_slots() {
         assert_eq!(got.len() as u32, end - first);
         cursor = Some(back);
     }
+}
+
+/// Small enough for Miri (#465): each slot keeps its own seek index, even when both master
+/// TOC slots point at the same area TOC.
+#[test]
+fn seek_indexes_are_kept_per_slot() {
+    let spec = Spec {
+        channels: 2,
+        playtime: PLAYTIME,
+        tracks: vec![TrackSpec { start: 0, duration: 12 }],
+        audio: pack(&[]),
+    };
+    let mut img = spec.build();
+    for lsn in [510usize, 520, 530] {
+        img[lsn * 2048 + 72..lsn * 2048 + 76].copy_from_slice(&540u32.to_be_bytes());
+        img[lsn * 2048 + 86..lsn * 2048 + 88].copy_from_slice(&6u16.to_be_bytes());
+    }
+    let mut d = Disc::open(Cursor::new(img)).unwrap();
+    assert_eq!(d.toc().areas.len(), 2);
+    d.enable_seek_index(Slot::TwoChannel, IndexOptions::new()).unwrap();
+    assert!(d.seek_index(Slot::TwoChannel).is_some());
+    assert!(d.seek_index(Slot::Multichannel).is_none());
 }

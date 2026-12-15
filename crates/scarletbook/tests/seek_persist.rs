@@ -753,3 +753,93 @@ fn shares_feed_one_index() {
     index.absorb(&mut c).unwrap();
     assert!(index.is_complete());
 }
+
+/// Small enough for Miri (#465, surviving mutants): forged counts are refused against the
+/// bytes given before anything is allocated for them. An index's header claiming every
+/// boundary's checkpoint with no body, and a damage record claiming every boundary's
+/// damage checkpoint with nothing after it, fail as invalid counts, not as truncated.
+#[test]
+fn counts_past_the_bytes_given_are_refused_first() {
+    let (mut image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let options = IndexOptions::new().with_interval(2);
+    let mut index = AreaIndex::new(&area, n, options).unwrap();
+    let mut header = index.to_bytes()[..80].to_vec();
+    let u = |o: usize| u32::from_le_bytes(header[o..o + 4].try_into().unwrap());
+    // The area's boundaries at interval 2: from its first audio LSN through its last.
+    let boundaries = (u(20) + 1 - u(16)).div_ceil(2);
+    header[36..40].copy_from_slice(&boundaries.to_le_bytes());
+    header.extend_from_slice(&[0; 8]);
+    resum(&mut header);
+    let refused = AreaIndex::from_bytes(&area, n, &header, usize::MAX);
+    assert!(matches!(refused, Err(Error::InvalidArgument("seek index counts invalid"))), "{refused:?}");
+
+    while !index.extend(&mut image, 1000).unwrap() {}
+    image.unreadable_sectors().insert(10, 1);
+    index.extend_past_marks(&mut image, 6).unwrap();
+    let bytes = index.to_bytes();
+    let (at, _) = damage_record(&bytes);
+    let mut forged = bytes[..at].to_vec();
+    for v in [1, boundaries, 0, 0] {
+        forged.extend_from_slice(&v.to_le_bytes());
+    }
+    forged.extend_from_slice(&[0; 8]);
+    resum(&mut forged);
+    let refused = AreaIndex::from_bytes(&area, n, &forged, usize::MAX);
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument("seek index damage record invalid"))),
+        "{refused:?}"
+    );
+    // The damage record counts towards the index's memory. A clone, so that the vectors'
+    // capacities match those of the copy without damage.
+    let index = index.clone();
+    // At least the one run of unreadable sectors, two u64.
+    assert!(index.memory() >= index.without_damage().memory() + 16);
+}
+
+/// Small enough for Miri (#465): a complete index whose `a` at the end is past the largest
+/// frame number (specification 4, 4.5) is refused; one at it loads.
+#[test]
+fn an_end_state_past_the_largest_frame_number_is_refused() {
+    let (mut image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let mut index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(16)).unwrap();
+    while !index.extend(&mut image, 1000).unwrap() {}
+    let mut bytes = index.to_bytes();
+    assert_eq!(bytes[14] & 1, 1, "complete");
+    for (a, ok) in [((255 * 60 + 255) * 75 + 255 + 1, true), ((255 * 60 + 255) * 75 + 255 + 2, false)] {
+        bytes[64..68].copy_from_slice(&(a as u32).to_le_bytes());
+        resum(&mut bytes);
+        let loaded = AreaIndex::from_bytes(&area, n, &bytes, usize::MAX);
+        assert_eq!(loaded.is_ok(), ok, "end a = {a}: {loaded:?}");
+    }
+}
+
+/// Small enough for Miri (#465): an index compares unequal to itself before it was extended.
+#[test]
+fn an_extended_index_differs_from_a_fresh_one() {
+    let (mut image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let fresh = AreaIndex::new(&area, n, IndexOptions::new().with_interval(16)).unwrap();
+    let mut index = fresh.clone();
+    assert_eq!(index, fresh);
+    while !index.extend(&mut image, 1000).unwrap() {}
+    assert_ne!(index, fresh);
+}
+
+/// Small enough for Miri (#465): an index that differs from the defaults only in its seek
+/// hint options saves as version 2 and loads back equal.
+#[test]
+fn hint_options_alone_round_trip() {
+    let (image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let o = IndexOptions::new().with_inline_budget(5).with_hints(7, 3).with_interval(16);
+    assert_eq!((o.interval, o.inline_budget, o.hint_spacing, o.max_hints), (16, 5, 7, 3));
+    let options = IndexOptions::new().with_interval(16).with_hints(7, 3);
+    let index = AreaIndex::new(&area, n, options).unwrap();
+    let bytes = index.to_bytes();
+    assert_eq!(bytes[8..12], 2u32.to_le_bytes());
+    let loaded = AreaIndex::from_bytes(&area, n, &bytes, usize::MAX).unwrap();
+    assert_eq!(loaded, index);
+    assert_eq!(loaded.to_bytes(), bytes);
+}

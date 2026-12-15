@@ -104,6 +104,7 @@ fn track_frames_report_a_provisional_reading() {
     disc.set_seek_policy(SLOT, SeekPolicy::Speculative(options())).unwrap();
     let mut it = disc.range_frames(SLOT, 500, 520).unwrap();
     assert_eq!(it.range(), (500, 520));
+    assert_eq!(it.claim_lsn(), None, "no sector L before the first read");
     assert!(
         matches!(it.speculation(), Speculation::Pending { lsn: 0, first: 500, .. }),
         "chosen on the first read"
@@ -139,6 +140,26 @@ fn track_frames_report_a_provisional_reading() {
     let mut it = exact.range_frames(SLOT, 10, 12).unwrap();
     it.next().unwrap().unwrap();
     assert_eq!((it.speculation(), it.claim(), it.claim_lsn()), (Speculation::Exact, None, None));
+}
+
+/// Frame iterators count the positions no frame fills, none of them lost without unreadable
+/// sectors (4.7.1 item 6), and exact decoded audio carries no provisional reading's number.
+#[test]
+fn missing_positions_and_exact_audio() {
+    let fs: Vec<PFrame> = frames(12).into_iter().filter(|f| !(4..7).contains(&f.number)).collect();
+    let img = image(&fs, 12);
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    let mut it = disc.range_frames(SLOT, 0, 12).unwrap();
+    let got: Vec<TrackFrame> = it.by_ref().map(Result::unwrap).collect();
+    assert_eq!(got.len(), 12);
+    assert_eq!(it.missing_frames(), 3);
+    assert!(got.iter().all(|f| !f.is_lost()));
+    let missing: Vec<u32> =
+        got.iter().filter(|f| f.content == FrameContent::Missing).map(|f| f.number).collect();
+    assert_eq!(missing, [4, 5, 6]);
+    let mut audio = disc.track_audio(SLOT, 1).unwrap();
+    audio.next().unwrap().unwrap();
+    assert_eq!((audio.claim(), audio.claim_lsn()), (None, None));
 }
 
 /// Decoded audio of an area whose TOC places audio sectors past the end of the image: the
