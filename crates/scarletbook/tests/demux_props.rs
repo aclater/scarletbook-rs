@@ -699,3 +699,105 @@ fn pcm_cases_of_the_harness() {
         .count();
     assert!((4..=40).contains(&selected), "{selected} of 65 536 selected");
 }
+
+/// A frame delivered: its number, its data length and its `lost_from`.
+type Delivered = (u32, usize, Option<u32>);
+
+/// Pushes `sectors`, with the one at `unreadable` (if any) given as unreadable, and returns
+/// the frames delivered as (number, data length, lost_from), with the malformed count and
+/// the lost stretch still open at the end.
+fn demux_with(
+    channels: u8,
+    sectors: &[[u8; 2048]],
+    unreadable: Option<usize>,
+) -> (Vec<Delivered>, u64, Option<u32>) {
+    let mut d = Demuxer::new(channels);
+    let mut out = Vec::new();
+    for (i, s) in sectors.iter().enumerate() {
+        if Some(i) == unreadable {
+            d.push_unreadable();
+        } else {
+            d.push_sector(s);
+        }
+        while let Some(f) = d.pop() {
+            out.push((f.number, f.data.len(), f.lost_from));
+        }
+    }
+    d.finish();
+    while let Some(f) = d.pop() {
+        out.push((f.number, f.data.len(), f.lost_from));
+    }
+    (out, d.malformed_sectors(), d.lost_from())
+}
+
+/// One DST audio sector with at most one audio packet of `len` bytes: starting frame
+/// `start` (its number and its count of sectors, the frame record's low 5 bits of byte 3)
+/// if given, otherwise continuing the frame under assembly (specification 4, 4.4.3).
+fn dst_sector(start: Option<(u32, u8)>, len: usize) -> [u8; 2048] {
+    let mut s = [0u8; 2048];
+    let f = u8::from(start.is_some());
+    s[0] = 1 | (f << 2) | (1 << 5);
+    let w = (u16::from(start.is_some()) << 15) | (2 << 11) | len as u16;
+    s[1..3].copy_from_slice(&w.to_be_bytes());
+    let mut pos = 3;
+    if let Some((number, sectors)) = start {
+        let (m, sec, fr) = (number / 4500, number / 75 % 60, number % 75);
+        s[3..7].copy_from_slice(&[m as u8, sec as u8, fr as u8, sectors << 2]);
+        pos = 7;
+    }
+    s[pos..pos + len].fill(0x5A);
+    s
+}
+
+/// A DST frame that grows past MAX_FRAME_BYTES over its sectors is discarded at the sector
+/// that would take it past, which is malformed; the next frame is delivered (4.4.3).
+#[test]
+fn a_frame_past_the_maximum_is_discarded() {
+    // Frame 0: 34 packets of 2 000 bytes, 68 000 in all; frame 1: one of 10.
+    let mut sectors = vec![dst_sector(Some((0, 31)), 2000)];
+    sectors.extend((0..33).map(|_| dst_sector(None, 2000)));
+    sectors.push(dst_sector(Some((1, 1)), 10));
+    let (frames, malformed, _) = demux_with(2, &sectors, None);
+    assert_eq!(frames, vec![(1, 10, None)]);
+    assert_eq!(malformed, 1, "only the sector that took frame 0 past the maximum");
+    // Frame 0 at exactly 65 536 bytes (2 000 + 31 x 2 000 + 1 536, 33 sectors where its
+    // record counts 32) is not past the maximum: no sector is malformed, and the frame is
+    // discarded at the next frame's start for its sector count.
+    let mut sectors = vec![dst_sector(Some((0, 31)), 2000)];
+    sectors.extend((0..31).map(|_| dst_sector(None, 2000)));
+    sectors.push(dst_sector(None, 1536));
+    sectors.push(dst_sector(Some((1, 1)), 10));
+    let (frames, malformed, _) = demux_with(2, &sectors, None);
+    assert_eq!(frames, vec![(1, 10, None)]);
+    assert_eq!(malformed, 0, "a frame of exactly the maximum is not malformed");
+}
+
+/// An unreadable sector (`Demuxer::push_unreadable`, #435) loses the frames it holds part
+/// of, still delivers a frame completed before it, and opens a lost stretch from the next
+/// acceptable number, which the next frame delivered carries (or `lost_from` keeps, at the
+/// end). Frames 0 to 4 of 3 000 bytes fill 8 sectors.
+#[test]
+fn unreadable_sectors_lose_the_frames_they_hold() {
+    let fs: Vec<PFrame> =
+        (0..5u32).map(|n| PFrame { number: n, dst: true, data: vec![n as u8; 3000] }).collect();
+    let sectors = pack(&fs);
+    assert_eq!(sectors.len(), 8);
+    let all: Vec<_> = (0..5).map(|n| (n, 3000, None)).collect();
+    assert_eq!(demux_with(2, &sectors, None), (all, 0, None));
+    // Sector 1 holds the end of frame 0 and the start of frame 1: both are lost, and frame
+    // 2 is the first delivered after the stretch from 0.
+    let (frames, malformed, open) = demux_with(2, &sectors, Some(1));
+    assert_eq!(frames, vec![(2, 3000, Some(0)), (3, 3000, None), (4, 3000, None)]);
+    assert_eq!((malformed, open), (0, None), "an unreadable sector is not malformed");
+    // Sector 2: frame 0 was complete before it and is delivered; 1 and 2 are lost.
+    let (frames, _, _) = demux_with(2, &sectors, Some(2));
+    assert_eq!(frames, vec![(0, 3000, None), (3, 3000, Some(1)), (4, 3000, None)]);
+    // Sector 6 holds frame 4, the last: the stretch from 4 is still open at the end.
+    let (frames, _, open) = demux_with(2, &sectors, Some(6));
+    assert_eq!(frames, all_but(&[4]));
+    assert_eq!(open, Some(4));
+}
+
+fn all_but(lost: &[u32]) -> Vec<Delivered> {
+    (0..5).filter(|n| !lost.contains(n)).map(|n| (n, 3000, None)).collect()
+}

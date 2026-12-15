@@ -137,6 +137,49 @@ fn well_formed_areas_read_provisionally_alike() {
     println!("first, probes, read calls, sectors: {costs:?}");
 }
 
+/// Small enough for Miri (#465): each builder sets its own field and keeps the others.
+#[test]
+fn builders_keep_every_field() {
+    let o = SpeculativeOptions::new()
+        .with_min_gap_sectors(7)
+        .with_probe_sectors(3)
+        .with_max_probes(5)
+        .with_exact_when_suspect(true);
+    assert_eq!((o.min_gap_sectors, o.probe_sectors, o.max_probes, o.exact_when_suspect), (7, 3, 5, true));
+}
+
+/// `max_probes` caps the probes of each search: a reading that would need more starts
+/// exactly instead, or provisionally from what the probes found; the positions are a
+/// straight read's either way.
+#[test]
+#[cfg_attr(miri, ignore = "reads thousands of sectors; builders_keep_every_field covers the option")]
+fn max_probes_caps_each_search() {
+    let img = image(&frames(1000), 1000, Vec::new());
+    let mut plain = Disc::open(Cursor::new(img.clone())).unwrap();
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    assert_eq!(options().with_max_probes(2).max_probes, 2);
+    disc.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options().with_max_probes(2))).unwrap();
+    let mut most = Vec::new();
+    for first in (100..1000).step_by(97) {
+        let end = (first + 14).min(1000);
+        let c = plain
+            .frames_cursor(Slot::TwoChannel, FrameSpan::Range(first, end), CursorOptions::new())
+            .unwrap();
+        let (want, _) = read(&mut plain, c);
+        let c =
+            disc.frames_cursor(Slot::TwoChannel, FrameSpan::Range(first, end), CursorOptions::new()).unwrap();
+        let (got, c) = read(&mut disc, c);
+        assert_eq!(got, want, "first {first}");
+        if let ResumedFrom::Speculative { probes, .. } = c.resumed_from() {
+            assert!(probes <= 2, "first {first}: {probes} probes");
+            most.push(probes);
+        }
+    }
+    // Speculative readings were made, and some of them used every probe allowed.
+    assert!(!most.is_empty(), "no reading was speculative");
+    assert_eq!(most.iter().max(), Some(&2), "{most:?}");
+}
+
 /// A frame numbered within the range, accepted before `L`, makes the provisional reading
 /// differ at a position the specification fills, not only at missing ones (4.2 item 8,
 /// informative): below `a*` positions can differ whether or not they are missing; from
