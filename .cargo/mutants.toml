@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# cargo-mutants (#465): which code is mutated, and the mutants we leave out, each with its reason.
+# The scheduled run is .github/workflows/mutants.yml; CONTRIBUTING says how to run it locally.
+
+# The seek index, demultiplexing (audio sectors to frames) and the DST decoder.
+examine_globs = [
+    "crates/scarletbook/src/seek.rs",
+    "crates/scarletbook/src/seek/*.rs",
+    "crates/scarletbook/src/audio.rs",
+    "crates/scarletbook/src/dst.rs",
+]
+
+# One process per test, the test binaries in parallel: several times faster than `cargo test`
+# here, where a few binaries take most of the time.
+test_tool = "nextest"
+
+# The test profile without debug information (.cargo/config.toml): each mutant builds about twice as fast.
+profile = "mutants"
+
+exclude_re = []

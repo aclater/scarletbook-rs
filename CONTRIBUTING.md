@@ -212,6 +212,21 @@ It prints one row per minute and ends with `verdict: plateau` (exit 0) or `verdi
 default corpus discs. `--leak N` leaks N bytes per cycle on purpose, to show that the verdict
 catches it. The module documentation of `examples/soak.rs` explains the verdict.
 
+Mutation testing (#465): `.github/workflows/mutants.yml` runs
+[cargo-mutants](https://mutants.rs/) weekly on the core crate's seek index, demultiplexing
+and DST decoder. Each mutant is one small change to the code, built and tested; one the
+tests still pass ("missed") is behaviour no test checks. A missed mutant that changes real
+behaviour wants a test; one that cannot change behaviour (an equivalent mutant) goes into
+`exclude_re` in `.cargo/mutants.toml` with its reason. A missed mutant not in that list
+fails the weekly job, which is not a required check and never runs on pull requests. To run
+it locally (cargo-mutants
+27.1.0 and cargo-nextest; a few hours for all ~2,900 mutants on 16 threads):
+
+```sh
+cargo mutants -p scarletbook -j 4                  # all of them; report in mutants.out/
+cargo mutants -p scarletbook -j 4 --shard 0/16 --sharding round-robin   # one CI shard
+```
+
 GitHub Actions are pinned by full commit SHA with the version in a comment, and checkouts
 use `persist-credentials: false`; zizmor checks the workflows.
 
