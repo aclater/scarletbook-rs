@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: Mutation testing
+
+# cargo-mutants (#465) on the core crate's seek index, demultiplexing and DST decoder: each
+# mutant is one small change to the code (an operator swapped, a function body replaced by a
+# constant), built and tested. A mutant the tests still pass ("missed") marks behaviour that
+# no test checks. What is mutated, and the mutants left out with their reasons, are in
+# .cargo/mutants.toml. Weekly and on demand; never a required check.
+#
+# A full run is about 2,900 mutants, too many for one week's jobs, so the mutants are split
+# into 16 shards and each weekly run takes four of them, rotating: every mutant is tested
+# once every four weeks. Each job stops itself before its time limit, so its report is kept
+# even when it did not finish.
+
+on:
+  schedule:
+    - cron: "29 1 * * 6"
+  workflow_dispatch:
+    inputs:
+      cycle:
+        description: Which quarter of the shards to run (0-3); empty for this week's
+        default: ""
+
+permissions:
+  contents: read
+
+# One run at a time; a second one waits rather than cancelling the first.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_STABLE: 1.99.1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mutants:
+    name: mutants (${{ matrix.job }} of 4)
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [0, 1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_STABLE" --profile minimal && rustup default "$RUST_STABLE"
+      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.148
+      - name: Mutants
+        env:
+          CYCLE: ${{ inputs.cycle }}
+          JOB: ${{ matrix.job }}
+        run: |
+          # The input is used in arithmetic expansion, which evaluates expressions: accept
+          # one digit only.
+          if [[ -z $CYCLE ]]; then
+            CYCLE=$(( 10#$(date -u +%V) % 4 ))
+          elif ! [[ $CYCLE =~ ^[0-3]$ ]]; then
+            echo "::error::cycle must be 0, 1, 2 or 3"
+            exit 1
+          fi
+          shard=$(( CYCLE * 4 + JOB ))
+          echo "shard $shard/16" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=0
+          timeout --signal=INT 300m cargo mutants --package scarletbook --shard "$shard/16" \
+            --sharding round-robin --jobs 2 --cargo-arg=--locked --no-shuffle || rc=$?
+          # Exit codes: 2 missed, 3 timeouts, 124 out of time; anything else is an error. Any
+          # missed mutant fails the job (it is not in the exclusions, so it is new), whatever the
+          # exit code, since timeouts or running out of time would otherwise hide it.
+          case $rc in
+            0 | 2) ;;
+            3) echo "::warning::some mutants timed out (mutants.out/timeout.txt)" ;;
+            124) echo "::warning::out of time: the report covers part of the shard" ;;
+            *) echo "::error::cargo mutants failed (exit $rc)" ;;
+          esac
+          case $rc in 0 | 2 | 3 | 124) rc=0 ;; esac
+          if [[ -s mutants.out/missed.txt ]]; then
+            echo "::error::$(wc -l < mutants.out/missed.txt) missed mutants (mutants.out/missed.txt)"
+            rc=1
+          fi
+          {
+            echo '```'
+            for f in caught missed timeout unviable; do
+              echo "$f: $(wc -l < "mutants.out/$f.txt" 2> /dev/null || echo 0)"
+            done
+            echo '```'
+            if [[ -s mutants.out/missed.txt ]]; then
+              echo 'Missed:'
+              echo '```'
+              cat mutants.out/missed.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.job }}
+          path: mutants.out
+          if-no-files-found: ignore
