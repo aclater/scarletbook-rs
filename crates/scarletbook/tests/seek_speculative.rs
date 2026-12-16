@@ -553,3 +553,31 @@ fn the_discs_index_settles_provisional_readings() {
     assert!(matches!(own.speculation(), Speculation::Confirmed { .. }), "{:?}", own.speculation());
     assert!(matches!(foreign.speculation(), Speculation::Confirmed { .. }), "{:?}", foreign.speculation());
 }
+
+/// The refusal of #476 on an area small enough for Miri: an index of another area refuses a
+/// provisional reading made without an index, taking nothing, and the index of its area then
+/// takes it and settles it.
+#[test]
+fn a_small_provisional_reading_is_refused_by_another_area() {
+    // Frames of 2500 bytes: the provisional search needs an area of more than a few sectors.
+    let n = 40;
+    let fs: Vec<PFrame> =
+        (0..n).map(|k| PFrame { number: k, dst: true, data: vec![k as u8 ^ 0x33; 2500] }).collect();
+    let mut disc = Disc::open(Cursor::new(image(&fs, n, Vec::new()))).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let sectors = disc.toc().sectors;
+    let with = CursorOptions::new().with_policy(SeekPolicy::Speculative(options().with_min_gap_sectors(16)));
+    let c = TrackCursor::open_range(&area, 36, 40, sectors, with).unwrap();
+    let (_, mut c) = read(&mut disc, c);
+    assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let mut wrong = AreaIndex::new(&other, sectors, IndexOptions::new()).unwrap();
+    assert!(matches!(wrong.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    assert_eq!((wrong.pending_claim_count(), wrong.hint_count()), (0, 0));
+    let mut own = AreaIndex::new(&area, sectors, IndexOptions::new()).unwrap();
+    own.absorb(&mut c).unwrap();
+    assert_eq!(own.pending_claim_count(), 1);
+    while !own.extend(disc.image_mut(), 64).unwrap() {}
+    assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
+}

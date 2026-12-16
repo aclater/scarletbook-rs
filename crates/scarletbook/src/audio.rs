@@ -687,11 +687,12 @@ impl AreaCursor {
             ResumedFrom::Checkpoint { lsn, .. } => lsn,
             _ => self.end_lsn,
         };
-        let mut damage = self.damage.take();
+        let (mut damage, index_interval) = (self.damage.take(), self.index_interval);
         *self = Self::with_key(self.key);
         self.image_id = image_id;
         self.keep_progress(counts);
-        (self.hints, self.hints_stale) = (hints, stale);
+        // Its seek hints are still recorded for the index it was made from (#476).
+        (self.hints, self.hints_stale, self.index_interval) = (hints, stale, index_interval);
         // A scan from the first sector that meets the marks: its state past them is what
         // the index's damage record keeps (#441).
         if let Some(d) = damage.as_deref_mut() {
@@ -1231,13 +1232,14 @@ impl AreaCursor {
     fn resume_damaged(&mut self, log: &Log, d: &DamageStart) {
         let (image_id, stop, counts) = (self.image_id, self.stop_lsn, self.take_progress());
         let (hints, stale) = (self.hints.take(), self.hints_stale);
-        let mut damage = self.damage.take();
+        let (mut damage, index_interval) = (self.damage.take(), self.index_interval);
         *self = Self::with_key(self.key);
         self.image_id = image_id;
         // A scan bounded by `scan_to` ([`AreaIndex::extend_past_marks`]) stays bounded.
         self.stop_lsn = stop;
         self.keep_progress(counts);
-        (self.hints, self.hints_stale) = (hints, stale);
+        // Its seek hints are still recorded for the index it was made from (#476).
+        (self.hints, self.hints_stale, self.index_interval) = (hints, stale, index_interval);
         if let Some(r) = damage.as_deref_mut() {
             r.resume(d);
         }
@@ -1340,8 +1342,10 @@ impl AreaCursor {
     /// processed so far only rebuilt the frame under assembly.
     fn discard_index(&mut self, log: &Log, lsn: u64) {
         let (image_id, stop, counts) = (self.image_id, self.stop_lsn, self.take_progress());
+        let index_interval = self.index_interval;
         *self = Self::with_key(self.key);
-        self.image_id = image_id;
+        // Still a cursor made from that index (#476), though it now holds nothing for one.
+        (self.image_id, self.index_interval) = (image_id, index_interval);
         self.keep_progress(counts);
         self.resumed = ResumedFrom::Discarded { lsn };
         if stop != u64::MAX {
