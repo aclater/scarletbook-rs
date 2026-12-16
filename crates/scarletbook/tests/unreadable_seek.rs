@@ -1010,3 +1010,29 @@ fn a_restarted_cursors_hints_are_refused_by_another_interval() {
     same.absorb(&mut c).unwrap();
     assert!(same.hint_count() > 0);
 }
+
+/// A cursor that starts afresh from the first sector, because a mark lies before the
+/// checkpoint it resumed from (#435), keeps the `Progress` handed out before its first read:
+/// it ends with every sector the reading went through.
+#[test]
+fn progress_survives_a_restart_past_a_mark() {
+    let (image, playtime, _) = frames_disc(16);
+    let counting = Counting::new(image);
+    let mut disc = Disc::open(ReadAtReader::new(counting.clone())).unwrap();
+    disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(2)).unwrap();
+    while !disc.extend_seek_index(SLOT, 64).unwrap() {}
+    let c =
+        disc.frames_cursor(SLOT, FrameSpan::Range(playtime * 3 / 4, playtime), CursorOptions::new()).unwrap();
+    let from = checkpoint(c.resumed_from()).expect("from the index");
+    assert!(from > AUDIO_LSN as u64, "{from}");
+    disc.unreadable_sectors().insert(AUDIO_LSN as u64, 1);
+    counting.take();
+    let mut it = disc.read_frames(c);
+    let p = it.progress();
+    it.by_ref().for_each(|f| drop(f.unwrap()));
+    assert_eq!(it.into_cursor().resumed_from(), ResumedFrom::Start);
+    let (_, read) = counting.take();
+    assert!(read > 0);
+    // The marked sector counts as read, though the reader is not asked for it.
+    assert_eq!(p.get(), (read + 1, read + 1));
+}

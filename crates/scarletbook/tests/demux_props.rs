@@ -819,3 +819,19 @@ fn frame_numbers_past_one_minute() {
         assert_eq!(malformed, 0);
     }
 }
+
+/// An unreadable sector between two frames, the first complete before it: the first is
+/// delivered, and the next accepted frame is the stretch's start, so nothing is lost and it
+/// carries no stretch (4.5 item 1: frames accepted are numbered at least its start).
+#[test]
+fn a_stretch_that_loses_nothing_is_not_reported() {
+    let sectors = [
+        dst_sector(Some((0, 1)), 100),
+        [0; 2048],
+        dst_sector(Some((1, 1)), 100),
+        dst_sector(Some((2, 1)), 100),
+    ];
+    let (frames, malformed, open) = demux_with(2, &sectors, Some(1));
+    assert_eq!(frames, vec![(0, 100, None), (1, 100, None), (2, 100, None)]);
+    assert_eq!((malformed, open), (0, None));
+}

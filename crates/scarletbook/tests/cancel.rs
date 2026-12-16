@@ -461,3 +461,32 @@ fn cancelled_from_another_thread() {
     let (read, expected) = progress.get();
     assert!(read >= 100 && expected > read);
 }
+
+/// Before a range is read, the sectors expected run from its first sector to where its end
+/// lies in proportion to the area's play time (see `Progress`); a range read to its end
+/// ends with every expected sector read, also when its reading stops short of the estimate.
+#[test]
+fn progress_estimates_the_range_end() {
+    // 20 short DST frames (about 10 sectors), then 20 long ones (about 90).
+    let frames: Vec<PFrame> = (0..40u32)
+        .map(|k| PFrame { number: k, dst: true, data: vec![k as u8; if k < 20 { 1000 } else { 9000 }] })
+        .collect();
+    let audio = pack(&frames);
+    let n = audio.len() as u64;
+    let img =
+        Spec { channels: 2, playtime: 40, tracks: vec![TrackSpec { start: 0, duration: 40 }], audio }.build();
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    for end in [10, 20, 30, 40] {
+        let c = disc.frames_cursor(Slot::TwoChannel, FrameSpan::Range(0, end), CursorOptions::new()).unwrap();
+        let mut it = disc.read_frames(c);
+        let p = it.progress();
+        let estimate = n * u64::from(end) / 40;
+        assert_eq!(p.get(), (0, estimate), "range 0..{end} of {n} sectors");
+        assert_eq!(it.by_ref().map(Result::unwrap).count(), end as usize);
+        let (read, expected) = p.get();
+        assert_eq!(read, expected, "range 0..{end}: complete");
+        if end == 20 {
+            assert!(read < estimate, "{read} sectors read against {estimate} expected");
+        }
+    }
+}
