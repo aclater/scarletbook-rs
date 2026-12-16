@@ -1043,7 +1043,7 @@ fn progress_survives_a_restart_past_a_mark() {
 /// checkpoint inside a run; it saves and loads.
 #[test]
 fn a_mark_on_the_records_last_checkpoint() {
-    let (image, _, _) = frames_disc(16);
+    let (image, _, _) = frames_disc(if cfg!(miri) { 64 } else { 16 });
     let mut disc = Disc::open(Cursor::new(image)).unwrap();
     let (area, n) = area(&disc);
     let mut index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(2)).unwrap();
@@ -1117,7 +1117,7 @@ impl ReadAt for FailsAt {
 /// that takes it resumes past that sector next time, and saves bytes that load.
 #[test]
 fn a_reader_failing_at_the_damage_checkpoint() {
-    let (image, playtime, _) = frames_disc(16);
+    let (image, playtime, _) = frames_disc(if cfg!(miri) { 64 } else { 16 });
     let reader = FailsAt { bytes: Arc::new(image), bad: Arc::new(AtomicU64::new(u64::MAX)) };
     let mut disc = Disc::open(ReadAtReader::new(reader.clone())).unwrap();
     disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(2)).unwrap();
@@ -1130,9 +1130,9 @@ fn a_reader_failing_at_the_damage_checkpoint() {
     reader.bad.store(at, Ordering::Relaxed);
     let (_, _, _, from) = raw(&mut disc, range);
     assert_eq!(from, ResumedFrom::Start);
-    // The record the scan replaced it with holds that sector as a run, once: the range
-    // resumes past it, though the reader still fails there.
-    let (_, _, _, again) = raw(&mut disc, range);
+    // The record the scan replaced it with holds that sector as a run, once: a range at
+    // the end resumes past it, though the reader still fails there.
+    let (_, _, _, again) = raw(&mut disc, (playtime - 1, playtime));
     assert!(matches!(again, ResumedFrom::Checkpoint { lsn, .. } if lsn > at), "{again:?}");
     let (area, n) = area(&disc);
     let index = disc.seek_index(SLOT).unwrap();
