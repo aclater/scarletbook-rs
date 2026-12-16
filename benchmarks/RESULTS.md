@@ -64,6 +64,10 @@ In the run list, but not in every table:
   DSF and DSD to PCM are blank, unless an equivalent revision is compared instead (0.5.6
   below uses `3eb96dc` for 0.5.5).
 
+## 1.3.3
+
+Not timed. 1.3.3 fixes #476 (#484): `AreaIndex::absorb` refuses a provisional cursor of another area, image size, interval or image, as documented. That is a check on absorbing into a caller's seek index, not on a hot path; nothing decodes, converts or reads differently. The 1.0.0 section below stands for 1.3.3's throughput.
+
 ## 1.3.2
 
 Not timed. 1.3.2 fixes #461 (#462): loading a saved seek index refuses a checkpoint whose malformed count disagrees with the malformed sectors kept below it, or a first checkpoint with `a` other than 0, and the joins (`absorb`, `extend`, `extend_past_marks`, `merge`) keep the same rules. These are validity checks on loading and on operations of persisted seek indexes, not on a hot path; nothing decodes, converts or reads differently, and an index the library built loads and saves byte for byte as in 1.3.1. The 1.0.0 section below stands for 1.3.2's throughput.

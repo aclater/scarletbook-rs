@@ -11,6 +11,27 @@ from 0.5.8).
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-16
+
+**1.3.3 is a bug-fix release: `AreaIndex::absorb` now refuses, as documented, a provisional cursor of another area, image size, interval or image, instead of taking its provisional reading and seek hints (#476, #484). There is no API or ABI change.** Rust code that builds against 1.3.2 builds against 1.3.3 with only the version changed; C programs need no change (`SB_ABI_VERSION` 2; the header changes only in the documentation of `sb_track_audio_absorb`).
+
+- **Who is affected:** only callers that hold their own `AreaIndex` and absorb provisional cursors (`SeekPolicy::Speculative`) into it, with `AreaIndex::absorb` or the C `sb_track_audio_absorb` and `sb_raw_frames_absorb`. A disc's own index (`Disc::enable_seek_index`, its iterators and `Disc::absorb_seek_checkpoints`) takes provisional readings as before.
+- **What went wrong:** absorbing such a cursor into an index of the wrong area, image size or interval returned `Ok` and took its reading, so that the cursor's own index could then never take it: the reading stayed `Speculation::Pending` and no `SeekEvent` came for it. Frames read provisionally are still delivered as before; no audio was ever wrong.
+- **Now:** such an absorb returns `InvalidArgument` (`SB_STATUS_INVALID_ARGUMENT`), with the index and the cursor unchanged, and the cursor's own index can still take and settle the reading. A cursor made without an index is still taken by an index of its area. A cursor restarted past unreadable sectors keeps the interval it was made with.
+- **Found by** the new weekly mutation testing (cargo-mutants, #465, #474), whose triage also added tests (#475, #485).
+- **Also:** serde 1.0.230 and serde_json 1.0.157 in the lockfile for three RustSec advisories (#471, #472); they reach only development and conformance-test dependencies, not the published crates.
+- **Checked against 1.3.2:** `cargo semver-checks --baseline-rev v1.3.2 --release-type patch` finds no semver update required for `scarletbook` and `scarletbook-ffi` (default and all features). `abi-check.py` passes with `SB_ABI_VERSION` 2, and `abi/abi-2.txt` is unchanged.
+- **No benchmark table.** The fix is a check on `absorb` of a caller's index, off the hot path: nothing decodes, converts or reads differently. 1.0.0's table stands for 1.3.3's throughput.
+- **Not measured:** timings (none taken).
+
+### Fixed
+
+- `AreaIndex::absorb` (and `sb_track_audio_absorb`, `sb_raw_frames_absorb` in the C ABI) now returns `Error::InvalidArgument` (`SB_STATUS_INVALID_ARGUMENT`), with the index and the cursor unchanged, for a provisional cursor of another area or image size, made from an index of another interval, or that read another image, as documented; it wrongly returned `Ok` and took the cursor's provisional reading and seek hints, so that the wrong index could settle the reading and its own index could then never take it. A cursor made without an index is still taken by an index of its area; its provisional checkpoints only by one of the default interval, which numbers them. The disc's own index takes provisional readings as before (#476, #484).
+
+### Security
+
+- Dependencies: serde 1.0.230 and serde_json 1.0.157 in `Cargo.lock`, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 and the yanked serde 1.0.229. Only development and conformance-test dependencies use serde_json; no published crate's dependencies change (#471, #472).
+
 ## [1.3.2] - 2026-11-26
 
 **1.3.2 is a bug-fix release: loading a saved seek index now refuses checkpoints whose malformed count disagrees with the malformed sectors it keeps, and a first checkpoint with `a` other than 0, so a loaded index can no longer be led to save bytes that loading refuses (#461, #462). There is no API or ABI change.** Rust code that builds against 1.3.1 builds against 1.3.2 with only the version changed; C programs need no change (`SB_ABI_VERSION` 2, the header is unchanged).
@@ -1305,7 +1326,8 @@ First release: a clean-room reader for SACD images, written from sacd-spec, pass
 - DST decoding about 3.8 times faster on one thread, and parallel decoding that overlaps
   demultiplexing with decoding within a bounded memory (#16, #17, #19).
 
-[Unreleased]: https://github.com/aclater/scarletbook-rs/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/aclater/scarletbook-rs/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/aclater/scarletbook-rs/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/aclater/scarletbook-rs/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/aclater/scarletbook-rs/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/aclater/scarletbook-rs/compare/v1.2.0...v1.3.0
