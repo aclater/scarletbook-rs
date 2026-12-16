@@ -4979,8 +4979,11 @@ pub unsafe extern "C" fn sb_raw_frames_open_next_indexed(
 /// the one the index was built from in this process (see `SbSeekIndex`; the handle then
 /// stops recording), or its checkpoints are of another area, image size or interval, or
 /// do not join the index, or it holds a provisional reading and is of another area or
-/// image size, or was opened with an index of another interval (#476; the handle is then
-/// left as it was, for its own index).
+/// image size, or was opened with an index of another interval (#476), or it holds damage
+/// checkpoints of another area, image size or interval (#496; in these cases the handle is
+/// left as it was, for its own index). A handle with nothing to take (no checkpoints, no
+/// damage checkpoints and no provisional reading) returns `SB_STATUS_OK` whatever its
+/// area or interval, `index` unchanged.
 ///
 /// # Safety
 ///
