@@ -1036,3 +1036,106 @@ fn progress_survives_a_restart_past_a_mark() {
     // The marked sector counts as read, though the reader is not asked for it.
     assert_eq!(p.get(), (read + 1, read + 1));
 }
+
+/// A damage record whose last checkpoint's own sector is marked after it was recorded
+/// (#465): the pass past the new mark met other marks up to and including that sector, so
+/// it replaces the record rather than extending it, and the record never keeps a checkpoint
+/// inside a run; it saves and loads.
+#[test]
+fn a_mark_on_the_records_last_checkpoint() {
+    let (image, playtime, _) = frames_disc(if cfg!(miri) { 16 } else { 48 });
+    let mut disc = Disc::open(Cursor::new(image)).unwrap();
+    let (area, n) = area(&disc);
+    let mut index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(2)).unwrap();
+    while !index.extend(disc.image_mut(), 64).unwrap() {}
+    disc.unreadable_sectors().insert((AUDIO_LSN + 1) as u64, 1);
+    // Part of the pass: the record ends before the area's end, at the checkpoint a range at
+    // the end starts from.
+    assert!(!index.extend_past_marks(disc.image_mut(), 0).unwrap());
+    let c =
+        TrackCursor::open_range(&area, playtime - 1, playtime, n, CursorOptions::new().with_index(&index))
+            .unwrap();
+    let last = checkpoint(c.resumed_from()).expect("from the record");
+    assert!(last > (AUDIO_LSN + 2) as u64, "{last}");
+    disc.unreadable_sectors().insert(last, 1);
+    while !index.extend_past_marks(disc.image_mut(), 64).unwrap() {}
+    let bytes = index.to_bytes();
+    assert_eq!(bytes[14] & 4, 4, "a damage record is saved");
+    assert_eq!(AreaIndex::from_bytes(&area, n, &bytes, DEFAULT_INLINE_BUDGET).unwrap(), index);
+}
+
+/// A cursor made from a complete index of another interval, read past a mark, recorded its
+/// damage on that index's grid (#465): an index of the same area but another interval takes
+/// none of it, while its own index takes such a record.
+#[test]
+fn damage_of_another_interval_is_not_taken() {
+    let (image, playtime, _) = frames_disc(16);
+    let mut disc = Disc::open(Cursor::new(image)).unwrap();
+    let (area, n) = area(&disc);
+    let options = IndexOptions::new().with_hints(0, 0);
+    let mut four = AreaIndex::new(&area, n, options.with_interval(4)).unwrap();
+    while !four.extend(disc.image_mut(), 64).unwrap() {}
+    disc.unreadable_sectors().insert((AUDIO_LSN + 1) as u64, 1);
+    let past_the_mark = |disc: &mut Disc<Cursor<Vec<u8>>>| {
+        let with = CursorOptions::new().with_index(&four);
+        let c = TrackCursor::open_range(&area, playtime / 2, playtime, n, with).unwrap();
+        read(disc, c, usize::MAX).1
+    };
+    let mut two = AreaIndex::new(&area, n, options.with_interval(2)).unwrap();
+    let before = two.to_bytes();
+    let _ = two.absorb(&mut past_the_mark(&mut disc));
+    assert_eq!(two.to_bytes(), before);
+    let mut own = four.clone();
+    assert_eq!(own.to_bytes()[14] & 4, 0);
+    own.absorb(&mut past_the_mark(&mut disc)).unwrap();
+    assert_eq!(own.to_bytes()[14] & 4, 4, "its own index takes the record");
+}
+
+/// A reader that reports one sector unreadable once the test sets it.
+#[derive(Clone)]
+struct FailsAt {
+    bytes: Arc<Vec<u8>>,
+    /// The LSN reported unreadable; `u64::MAX` for none.
+    bad: Arc<AtomicU64>,
+}
+
+impl ReadAt for FailsAt {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let bad = self.bad.load(Ordering::Relaxed);
+        let (from, to) = (offset / S as u64, (offset + buf.len() as u64).div_ceil(S as u64));
+        if (from..to).contains(&bad) {
+            return Err(scarletbook::read_at::unreadable_error());
+        }
+        self.bytes.read_at(offset, buf)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.bytes.len() as u64)
+    }
+}
+
+/// A cursor that resumed from a damage checkpoint and then finds that checkpoint's sector
+/// unreadable, reported by the reader, starts afresh from the first sector (#465): what it
+/// records is that scan's runs alone, not added to the runs it resumed with, so the index
+/// that takes it saves bytes that load.
+#[test]
+fn a_reader_failing_at_the_damage_checkpoint() {
+    let (image, playtime, _) = frames_disc(16);
+    let reader = FailsAt { bytes: Arc::new(image), bad: Arc::new(AtomicU64::new(u64::MAX)) };
+    let mut disc = Disc::open(ReadAtReader::new(reader.clone())).unwrap();
+    disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(2)).unwrap();
+    while !disc.extend_seek_index(SLOT, 64).unwrap() {}
+    disc.unreadable_sectors().insert((AUDIO_LSN + 1) as u64, 1);
+    let range = (playtime / 2, playtime);
+    let _ = raw(&mut disc, range);
+    let at = checkpoint(raw(&mut disc, range).3).expect("from the record");
+    assert!(at > (AUDIO_LSN + 2) as u64, "{at}");
+    reader.bad.store(at, Ordering::Relaxed);
+    let (_, _, _, from) = raw(&mut disc, range);
+    assert_eq!(from, ResumedFrom::Start);
+    let (area, n) = area(&disc);
+    let index = disc.seek_index(SLOT).unwrap();
+    let bytes = index.to_bytes();
+    assert_eq!(bytes[14] & 4, 4, "a damage record is saved");
+    assert_eq!(AreaIndex::from_bytes(&area, n, &bytes, DEFAULT_INLINE_BUDGET).unwrap(), index);
+}

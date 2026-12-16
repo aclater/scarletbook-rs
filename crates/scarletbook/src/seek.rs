@@ -2631,6 +2631,53 @@ mod tests {
         assert_eq!(ix.memory(), before + added);
     }
 
+    /// `memory` sums every list's capacity at its element size (#465): the checkpoints,
+    /// stored frames, seek hints, saved confirmations and the damage record each add
+    /// exactly theirs, with the others' held too.
+    #[test]
+    fn memory_counts_every_list() {
+        use std::mem::size_of;
+        let mut ix = index(&[], None);
+        let mut total = ix.memory();
+        let mut grow = |ix: &mut AreaIndex, f: &dyn Fn(&mut AreaIndex) -> usize| {
+            total += f(ix);
+            assert_eq!(ix.memory(), total);
+        };
+        grow(&mut ix, &|ix| {
+            ix.checkpoints = Vec::with_capacity(1000);
+            ix.checkpoints.capacity() * size_of::<Checkpoint>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.stored.held = Vec::with_capacity(100);
+            ix.stored.held.capacity() * size_of::<Held>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.stored.frames = vec![Frame { start: 0, bytes: Vec::with_capacity(30) }];
+            ix.stored.frames.reserve_exact(6);
+            ix.stored.frames.capacity() * size_of::<Frame>() + 30
+        });
+        grow(&mut ix, &|ix| {
+            ix.samples = Vec::with_capacity(1000);
+            ix.samples.capacity() * size_of::<(u32, u32)>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.confirmed = Vec::with_capacity(1000);
+            ix.confirmed.capacity() * size_of::<(u32, u32, u64)>()
+        });
+        grow(&mut ix, &|ix| {
+            let damage = damage::Damage {
+                runs: Vec::with_capacity(3),
+                checkpoints: Vec::with_capacity(2),
+                malformed: Vec::with_capacity(5),
+            };
+            let added = damage.runs.capacity() * size_of::<(u64, u64)>()
+                + damage.checkpoints.capacity() * size_of::<damage::DamageCheckpoint>()
+                + damage.malformed.capacity() * size_of::<u32>();
+            ix.damage = std::sync::Arc::new(damage);
+            added
+        });
+    }
+
     #[test]
     fn options_are_checked() {
         let (_, area, _) = crate::audio::tests_support::area(4);
