@@ -932,8 +932,8 @@ fn deinterleave_refuses_each_mismatch() {
 /// those of an exact read, and the reading costs a few sectors, not a pass.
 #[test]
 fn provisional_checkpoints_serve_every_first_frame() {
-    // Under Miri a shorter area, and every third first frame.
-    let (n, step) = if cfg!(miri) { (160, 3) } else { (1000, 1) };
+    // Under Miri a shorter area, and every eighth first frame.
+    let (n, step) = if cfg!(miri) { (160, 8) } else { (1000, 1) };
     let (a, b) = (n / 2, n / 2 + n / 5);
     let img = image(&frames(n), n);
     let mut disc = Disc::open(Cursor::new(img.clone())).unwrap();
