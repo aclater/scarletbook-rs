@@ -581,3 +581,66 @@ fn a_small_provisional_reading_is_refused_by_another_area() {
     while !own.extend(disc.image_mut(), 64).unwrap() {}
     assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
 }
+
+/// What counts as a provisional reading for the refusal of #476, on an area small enough
+/// for Miri, for a cursor made from an index without seek hints (#465): unread, it holds
+/// none, and an index of another interval takes it; after one frame, its reading is refused
+/// there though it holds no provisional checkpoints; once its own index has taken the
+/// reading, nothing is left to refuse.
+#[test]
+fn provisional_readings_are_refused_only_while_held() {
+    let n = 40;
+    let fs: Vec<PFrame> =
+        (0..n).map(|k| PFrame { number: k, dst: true, data: vec![k as u8 ^ 0x33; 2500] }).collect();
+    let mut disc = Disc::open(Cursor::new(image(&fs, n, Vec::new()))).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let sectors = disc.toc().sectors;
+    let options_k = |k| IndexOptions::new().with_interval(k).with_hints(0, 0);
+    let made_from = AreaIndex::new(&area, sectors, options_k(scarletbook::seek::DEFAULT_INTERVAL)).unwrap();
+    let mut other = AreaIndex::new(&area, sectors, options_k(7)).unwrap();
+    let with = CursorOptions::new()
+        .with_policy(SeekPolicy::Speculative(options().with_min_gap_sectors(16)))
+        .with_index(&made_from);
+    let mut c = TrackCursor::open_range(&area, 36, 40, sectors, with).unwrap();
+    other.absorb(&mut c).unwrap();
+    let mut it = disc.read_frames(c);
+    it.next().unwrap().unwrap();
+    let mut c = it.into_cursor();
+    assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+    assert!(matches!(other.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    assert_eq!(other.pending_claim_count(), 0);
+    let mut own = made_from.clone();
+    own.absorb(&mut c).unwrap();
+    assert_eq!((own.pending_claim_count(), own.hint_count()), (1, 0));
+    other.absorb(&mut c).unwrap();
+    assert_eq!(other.pending_claim_count(), 0);
+}
+
+/// A provisional cursor made without an index whose reading its own index already took, then
+/// read on past a boundary of the default interval (#465): its provisional checkpoints alone
+/// are still a provisional reading for the refusal of #476, so an index of another area
+/// refuses it, and its own index then takes them.
+#[test]
+fn provisional_checkpoints_alone_are_refused_by_another_area() {
+    let n = 60;
+    let fs: Vec<PFrame> =
+        (0..n).map(|k| PFrame { number: k, dst: true, data: vec![k as u8 ^ 0x5A; 6000] }).collect();
+    let mut disc = Disc::open(Cursor::new(image(&fs, n, Vec::new()))).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let sectors = disc.toc().sectors;
+    let with = CursorOptions::new().with_policy(SeekPolicy::Speculative(options().with_min_gap_sectors(16)));
+    let c = TrackCursor::open_range(&area, 40, n, sectors, with).unwrap();
+    let mut it = disc.read_frames(c);
+    it.next().unwrap().unwrap();
+    let mut c = it.into_cursor();
+    let mut own = AreaIndex::new(&area, sectors, IndexOptions::new()).unwrap();
+    own.absorb(&mut c).unwrap();
+    assert_eq!(own.pending_claim_count(), 1);
+    let (_, mut c) = read(&mut disc, c);
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let mut wrong = AreaIndex::new(&other, sectors, IndexOptions::new()).unwrap();
+    assert!(matches!(wrong.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    own.absorb(&mut c).unwrap();
+    assert_eq!(own.pending_claim_count(), 1);
+}

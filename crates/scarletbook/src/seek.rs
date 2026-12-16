@@ -1835,16 +1835,23 @@ impl AreaIndex {
     /// - if the cursor read another image than the one this index was built from in this
     ///   process (it then stops recording);
     /// - if it holds a provisional reading, seek hints or provisional checkpoints and is of
-    ///   another area or image size, or was made from an index of another interval (#476):
-    ///   the cursor is then left as it was, for the index it belongs to;
+    ///   another area or image size, or was made from an index of another interval (#476),
+    ///   or holds damage checkpoints of another area, image size or interval (#496): the
+    ///   cursor is then left as it was, for the index it belongs to;
     /// - if it was made from an index of another area, image size or interval, if its
     ///   checkpoints do not join this index's (it started past the frontier), or if they
     ///   differ from those held, do not continue them or count other malformed sectors
     ///   than the index would keep (another image with the same key, or a loaded index
     ///   whose checkpoints are not of this image).
+    ///
+    /// A cursor with nothing to take (no checkpoints, no damage checkpoints and nothing
+    /// provisional, such as one made from a complete index that met no unreadable sector)
+    /// returns `Ok(())` whatever its area or interval: the index is unchanged, and the cursor
+    /// loses nothing.
     pub fn absorb(&mut self, cursor: &mut impl crate::audio::SeekCursor) -> Result<(), Error> {
         let cursor = crate::audio::sealed::Sealed::area_cursor_mut(cursor);
-        match self.check_provisional(cursor).and_then(|()| self.take_from(cursor)) {
+        let checked = self.check_provisional(cursor).and_then(|()| self.check_damage(cursor));
+        match checked.and_then(|()| self.take_from(cursor)) {
             Ok(()) => {
                 Self::drain(cursor);
                 self.take_provisional(cursor);
@@ -1877,6 +1884,19 @@ impl AreaIndex {
             return Err(Error::InvalidArgument("cursor of another image than the seek index's"));
         }
         Ok(())
+    }
+
+    /// Refuses, before anything is taken, a cursor with damage checkpoints of another area,
+    /// image size or interval (#496): [`AreaIndex::take_from`] would take none of them, and
+    /// draining the cursor would then lose them for the index it belongs to. Its image is
+    /// checked by `take_from`, before anything is taken.
+    fn check_damage(&self, cursor: &AreaCursor) -> Result<(), Error> {
+        match cursor.damage_recorder().filter(|d| d.has_news()) {
+            Some(d) if !self.damage_fits(d) => {
+                Err(Error::InvalidArgument("cursor of another area, image size or seek interval"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether `cursor` read another image than the one this index is of.
@@ -2631,6 +2651,53 @@ mod tests {
         assert_eq!(ix.memory(), before + added);
     }
 
+    /// `memory` sums every list's capacity at its element size (#465): the checkpoints,
+    /// stored frames, seek hints, saved confirmations and the damage record each add
+    /// exactly theirs, with the others' held too.
+    #[test]
+    fn memory_counts_every_list() {
+        use std::mem::size_of;
+        let mut ix = index(&[], None);
+        let mut total = ix.memory();
+        let mut grow = |ix: &mut AreaIndex, f: &dyn Fn(&mut AreaIndex) -> usize| {
+            total += f(ix);
+            assert_eq!(ix.memory(), total);
+        };
+        grow(&mut ix, &|ix| {
+            ix.checkpoints = Vec::with_capacity(1000);
+            ix.checkpoints.capacity() * size_of::<Checkpoint>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.stored.held = Vec::with_capacity(100);
+            ix.stored.held.capacity() * size_of::<Held>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.stored.frames = vec![Frame { start: 0, bytes: Vec::with_capacity(30) }];
+            ix.stored.frames.reserve_exact(6);
+            ix.stored.frames.capacity() * size_of::<Frame>() + 30
+        });
+        grow(&mut ix, &|ix| {
+            ix.samples = Vec::with_capacity(1000);
+            ix.samples.capacity() * size_of::<(u32, u32)>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.confirmed = Vec::with_capacity(1000);
+            ix.confirmed.capacity() * size_of::<(u32, u32, u64)>()
+        });
+        grow(&mut ix, &|ix| {
+            let damage = damage::Damage {
+                runs: Vec::with_capacity(3),
+                checkpoints: Vec::with_capacity(2),
+                malformed: Vec::with_capacity(5),
+            };
+            let added = damage.runs.capacity() * size_of::<(u64, u64)>()
+                + damage.checkpoints.capacity() * size_of::<damage::DamageCheckpoint>()
+                + damage.malformed.capacity() * size_of::<u32>();
+            ix.damage = std::sync::Arc::new(damage);
+            added
+        });
+    }
+
     #[test]
     fn options_are_checked() {
         let (_, area, _) = crate::audio::tests_support::area(4);
@@ -2931,5 +2998,124 @@ mod tests {
         assert_eq!(ix.frontier(), 110);
         ix.prune_provisional();
         assert_eq!(ix.provisional.keys().copied().collect::<Vec<_>>(), [120, 130]);
+    }
+
+    /// `queue_events` keeps the last [`MAX_EVENTS`], whether the events come in one batch
+    /// longer than the cap or a few at a time onto a full queue.
+    #[test]
+    fn queued_events_keep_the_last_max_events() {
+        let event = |claim| SeekEvent {
+            slot: crate::Slot::TwoChannel,
+            claim,
+            speculation: Speculation::Unverified { lsn: 1, first: 0 },
+        };
+        let mut queue = Vec::new();
+        queue_events(&mut queue, (0..MAX_EVENTS as u64 + 5).map(event));
+        assert_eq!(queue.len(), MAX_EVENTS);
+        assert_eq!((queue[0].claim, queue[MAX_EVENTS - 1].claim), (5, MAX_EVENTS as u64 + 4));
+        let next = MAX_EVENTS as u64 + 5;
+        queue_events(&mut queue, (next..next + 5).map(event));
+        assert_eq!(queue.len(), MAX_EVENTS);
+        assert_eq!((queue[0].claim, queue[MAX_EVENTS - 1].claim), (10, next + 4));
+    }
+
+    /// The end of the read `hint` gives for a range it holds no later sample for (`false`):
+    /// from the last sample of the hint's run below `end`, the range's remaining frames at the
+    /// larger of the local density and the area's average, plus a quarter and 4 sectors. The
+    /// local density is the run's when it spans 3 frames or more, else that between the
+    /// previous sample and the hint when the previous sample is below it in sector and frame.
+    #[test]
+    fn hint_reads_at_the_larger_density() {
+        // The index's area is sectors 100 to 200: over 100 frames, 1 sector per frame.
+        let hint = |samples: &[(u32, u32)], first, end, playtime| {
+            let mut ix = index(&[], None);
+            ix.samples = samples.to_vec();
+            ix.hint(first, end, playtime)
+        };
+        let read = |from: u64, frames: u64, s: u64, f: u64| {
+            let span = frames * s / f;
+            from + span + span / 4 + 4
+        };
+        // A run of 3 frames, 10 sectors each: from its end at that density.
+        assert_eq!(hint(&[(110, 10), (140, 13)], 11, 40, 100), Some((110, 10, read(140, 27, 30, 3), false)));
+        // A run of 2 frames: too short, the average density from its end.
+        assert_eq!(hint(&[(110, 10), (130, 12)], 11, 40, 100), Some((110, 10, read(130, 28, 1, 1), false)));
+        // The previous sample, 8 frames and 90 sectors before the hint: denser than average.
+        assert_eq!(hint(&[(100, 2), (190, 10)], 15, 40, 100), Some((190, 10, read(190, 30, 90, 8), false)));
+        // A previous sample of the same frame number gives no density: the average.
+        assert_eq!(hint(&[(100, 10), (110, 10)], 20, 40, 100), Some((110, 10, read(110, 30, 1, 1), false)));
+        // Over 10 frames, the average is 10 sectors per frame; the previous sample's 40 sectors
+        // over 8 frames are sparser.
+        assert_eq!(hint(&[(150, 2), (190, 10)], 15, 40, 10), Some((190, 10, read(190, 30, 10, 1), false)));
+    }
+
+    /// The search on an area whose bit rate rises 8-fold at frame 500, pinned: for each
+    /// frame wanted and search interval, the sector found, its frame and the sizes of the
+    /// reads. In the quiet part the probes close in from below, the 5th read reads what is
+    /// left of [`LAST_READ_BUDGET`] (#123) and regula falsi then reads back through its upper
+    /// bound; in the loud part the second probe follows the first's local density. Intervals
+    /// that begin past sector 0 (a hint or a checkpoint below the frame) search from there.
+    #[test]
+    fn search_reads_are_pinned_where_the_bit_rate_rises() {
+        type Case = (u64, u32, u32, u64, u32, &'static [u64]);
+        // (interval start, its frame number, frame wanted, sector found, its frame, reads).
+        const CASES: &[Case] = &[
+            (0, 0, 100, 99, 99, &[8, 8]),
+            (0, 0, 300, 266, 266, &[8, 8, 8, 8, 48]),
+            (0, 0, 425, 423, 423, &[8, 8, 8, 8, 48, 8, 8]),
+            (0, 0, 475, 474, 474, &[8, 8, 8, 8, 48, 8, 8, 8]),
+            (0, 0, 525, 692, 524, &[8, 8, 8]),
+            (0, 0, 975, 4292, 974, &[8, 8, 50]),
+            (100, 100, 450, 433, 433, &[8, 8, 8, 8, 48, 8, 8]),
+            (520, 502, 600, 1292, 599, &[8, 8, 8, 32]),
+            (1000, 562, 800, 2884, 798, &[8, 8, 8, 8]),
+        ];
+        let (mut image, n) = quiet_then_loud(8);
+        let options = SpeculativeOptions::new();
+        for &(lo, lo_t, first, lsn, frame, reads) in CASES {
+            let mut sizes = Vec::new();
+            let found =
+                locate(&mut image, (lo, n), (first, 1000), &[(lo, lo_t)], &options, &mut |c| sizes.push(c))
+                    .unwrap();
+            assert_eq!((found.lsn, found.frame, &sizes[..]), (lsn, frame, reads), "from {lo}, frame {first}");
+            assert_eq!((found.reads as usize, found.used), (reads.len(), reads.iter().sum()));
+        }
+    }
+
+    /// With probes of 1 or 2 sectors through sectors of no frame record, the search stops
+    /// only once the sector found is within [`CLOSE_SECTORS`] and a probe of frame `first`.
+    #[test]
+    fn sparse_search_ends_close_before_the_frame() {
+        let mut image = sparse_image(60, 3);
+        for per in [1, 2] {
+            let options = SpeculativeOptions::new().with_probe_sectors(per);
+            let found = locate(&mut image, (0, 180), (41, 60), &[(0, 0)], &options, &mut |_| ()).unwrap();
+            assert!(
+                found.frame < 41 && 3 * 41 - found.lsn <= CLOSE_SECTORS + u64::from(per),
+                "{per}: {found:?}"
+            );
+        }
+    }
+
+    /// An interval that begins between two frames' sectors (as from a checkpoint), where the
+    /// frames take 60 sectors each and the area's average is lower: the read back from the
+    /// first probe's upper bound begins below the interval's start and finds no sector below
+    /// the frame wanted. With no sector left to search before it, the search ends there, at
+    /// the interval's start with nothing found, instead of going on below the interval.
+    #[test]
+    fn a_read_back_below_the_interval_start_ends_the_search() {
+        // Frames 0 to 9 take 60 sectors each, the others 40.
+        const FRAMES: u64 = 60;
+        let at: Vec<u64> = (0..FRAMES).map(|t| if t < 10 { t * 60 } else { 600 + (t - 10) * 40 }).collect();
+        let n = at[at.len() - 1] + 40;
+        let mut image = image_at(&at, n);
+        // From sector 200, between frame 3 (sector 180) and frame 4 (sector 240), for frame 4.
+        let options = SpeculativeOptions::new().with_probe_sectors(2);
+        let mut sizes = Vec::new();
+        let found =
+            locate(&mut image, (200, n), (4, FRAMES as u32), &[(200, 3)], &options, &mut |c| sizes.push(c))
+                .unwrap();
+        assert_eq!((found.lsn, found.frame, found.chunk.is_none()), (200, 0, true), "{found:?}");
+        assert_eq!(sizes, [2, 2, 50]);
     }
 }

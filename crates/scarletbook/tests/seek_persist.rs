@@ -1175,3 +1175,377 @@ fn damage_records_of_too_many_runs_or_no_checkpoint_are_refused() {
         );
     }
 }
+
+/// Small enough for Miri (#465, surviving mutants), reading no sector: an index of a
+/// multichannel area loads; so does the largest inline budget saved (`u32::MAX`, what an
+/// index of any budget from 4 GiB saves), and one above it is refused.
+#[test]
+fn a_multichannel_index_and_the_largest_saved_budget_load() {
+    let (image, mut area) = harness::seek_area();
+    let n = image.sector_count();
+    area.slot = Slot::Multichannel;
+    let index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(16)).unwrap();
+    let bytes = index.to_bytes();
+    assert_eq!(bytes[12], 1, "multichannel");
+    assert_eq!(AreaIndex::from_bytes(&area, n, &bytes, usize::MAX).unwrap(), index);
+
+    let (_, area) = harness::seek_area();
+    let options = IndexOptions::new().with_interval(16).with_inline_budget(usize::MAX);
+    let mut bytes = AreaIndex::new(&area, n, options).unwrap().to_bytes();
+    assert_eq!(bytes[56..64], u64::from(u32::MAX).to_le_bytes());
+    let loaded = AreaIndex::from_bytes(&area, n, &bytes, usize::MAX).unwrap();
+    assert_eq!(loaded.options().inline_budget, u32::MAX as usize);
+    bytes[56..64].copy_from_slice(&(1u64 << 32).to_le_bytes());
+    let loaded = load_forged(&area, n, bytes);
+    assert!(
+        matches!(loaded, Err(Error::InvalidArgument("seek index inline budget above 4 GiB"))),
+        "{loaded:?}"
+    );
+}
+
+/// The saved complete index of the area of [`harness::seek_area`] at interval 2, which
+/// stores one frame under assembly (frame 5 from sector 20) held by `h` checkpoints, with
+/// the offsets of that buffer and of its held entries.
+fn stored_frame_bytes() -> (Vec<u8>, usize, usize, usize) {
+    let (mut image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let mut index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(2)).unwrap();
+    while !index.extend(&mut image, 1000).unwrap() {}
+    let bytes = index.to_bytes();
+    let (count, f, h) = (u32_at(&bytes, 36) as usize, u32_at(&bytes, 40), u32_at(&bytes, 44) as usize);
+    assert_eq!(f, 1);
+    assert!(h >= 2, "{h}");
+    let buffer = 80 + 24 * count;
+    assert_eq!(u32_at(&bytes, buffer), 20);
+    let held = buffer + 8 + u32_at(&bytes, buffer + 4) as usize;
+    (bytes, buffer, held, h)
+}
+
+/// Small enough for Miri (#465, surviving mutants): a stored frame under assembly of
+/// 65 536 bytes loads, of 65 537 is refused; stored bytes exactly at the saved inline
+/// budget load, one byte over it are refused. Loaded within a caller's bound, the last
+/// stored frames are dropped until the rest fit, and no more: of two buffers, one is kept
+/// within the first's length, none within one byte less. Under Miri, without the frames of
+/// 64 KiB.
+#[test]
+fn stored_frames_at_their_bounds() {
+    let (area, n) = {
+        let (image, area) = harness::seek_area();
+        (area, image.sector_count())
+    };
+    let (bytes, buffer, held, h) = stored_frame_bytes();
+    let len = u32_at(&bytes, buffer + 4) as usize;
+    assert!(len >= 3, "{len}");
+    let loaded = |len: usize| {
+        let mut forged = bytes.clone();
+        forged.splice(held..held, std::iter::repeat_n(0, len - u32_at(&bytes, buffer + 4) as usize));
+        put_u32(&mut forged, buffer + 4, len as u32);
+        load_forged(&area, n, forged)
+    };
+    if !cfg!(miri) {
+        assert!(loaded(65_536).is_ok());
+        let refused = loaded(65_537);
+        assert!(
+            matches!(refused, Err(Error::InvalidArgument("seek index frame under assembly invalid"))),
+            "{refused:?}"
+        );
+    }
+    for (budget, ok) in [(len, true), (len - 1, false)] {
+        let mut forged = bytes.clone();
+        forged[56..64].copy_from_slice(&(budget as u64).to_le_bytes());
+        let loaded = load_forged(&area, n, forged);
+        match ok {
+            true => assert!(loaded.is_ok(), "budget {budget}: {loaded:?}"),
+            false => assert!(
+                matches!(loaded, Err(Error::InvalidArgument("seek index frame under assembly invalid"))),
+                "budget {budget}: {loaded:?}"
+            ),
+        }
+    }
+
+    // A second buffer, a copy of the first from sector 21, held by the last holding
+    // checkpoint, whose frame under assembly is made to start there.
+    let last = held + 24 * (h - 1);
+    let at = u32_at(&bytes, last);
+    let mut two = bytes.clone();
+    put_u32(&mut two, 80 + 24 * at as usize + 4, 2 * at - 21);
+    let mut copy = bytes[buffer..held].to_vec();
+    put_u32(&mut copy, 0, 21);
+    two.splice(held..held, copy);
+    put_u32(&mut two, 40, 2);
+    put_u32(&mut two, last + 8 + len + 4, 1);
+    resum(&mut two);
+    let stored = |max: usize| {
+        let loaded = AreaIndex::from_bytes(&area, n, &two, max).unwrap();
+        u32_at(&loaded.to_bytes(), 40)
+    };
+    assert_eq!(stored(usize::MAX), 2);
+    assert_eq!(stored(len), 1, "within the first buffer's length");
+    assert_eq!(stored(len - 1), 0, "within less");
+}
+
+/// Small enough for Miri (#465, surviving mutants): the checkpoints holding one stored
+/// buffer are each held once, with lengths that never decrease and one frame number, below
+/// the largest plus one; a plain DSD frame under assembly (kind 1) loads.
+#[test]
+fn held_frames_under_assembly_at_their_bounds() {
+    let (area, n) = {
+        let (image, area) = harness::seek_area();
+        (area, image.sector_count())
+    };
+    let (bytes, _, held, h) = stored_frame_bytes();
+    let last = held + 24 * (h - 1);
+    let prev = last - 24;
+    let mut plain = bytes.clone();
+    for j in 0..h {
+        plain[held + 24 * j + 20] = 1;
+    }
+    assert!(load_forged(&area, n, plain).is_ok());
+    let refused = |forged: Vec<u8>, what: &str| {
+        let loaded = load_forged(&area, n, forged);
+        assert!(
+            matches!(loaded, Err(Error::InvalidArgument("seek index frame under assembly invalid"))),
+            "{what}: {loaded:?}"
+        );
+    };
+    let mut twice = bytes.clone();
+    put_u32(&mut twice, last, u32_at(&bytes, prev));
+    put_u32(&mut twice, last + 8, u32_at(&bytes, prev + 8));
+    refused(twice, "one checkpoint held twice");
+    let mut shorter = bytes.clone();
+    put_u32(&mut shorter, last + 8, u32_at(&bytes, prev + 8) - 1);
+    refused(shorter, "a held length decreasing");
+    let mut other = bytes.clone();
+    put_u32(&mut other, last + 12, u32_at(&bytes, prev + 12) + 1);
+    refused(other, "another frame number in one buffer");
+    let mut largest = bytes.clone();
+    for j in 0..h {
+        put_u32(&mut largest, held + 24 * j + 12, MAX_NEXT_ACCEPTABLE);
+    }
+    refused(largest, "frame number past the largest");
+}
+
+/// Small enough for Miri (#465, surviving mutants), reading no sector: a version 2 index
+/// that adds nothing to version 1 is refused; so is a fingerprint without its flag, and
+/// more hints than the saved maximum. The most hints [`scarletbook::seek::MAX_HINTS`]
+/// round-trips.
+#[test]
+fn version_2_sections_at_their_bounds() {
+    let (image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let refused = |forged: Vec<u8>, what: &str| {
+        let loaded = load_forged(&area, n, forged);
+        assert!(
+            matches!(loaded, Err(Error::InvalidArgument("seek index hints invalid"))),
+            "{what}: {loaded:?}"
+        );
+    };
+    let v1 = AreaIndex::new(&area, n, IndexOptions::new().with_interval(16)).unwrap().to_bytes();
+    assert_eq!((u32_at(&v1, 8), v1[14]), (1, 0));
+    // Re-tagged version 2 with the hints section: fingerprint 0, the default spacing and
+    // most kept (or spacing 7), no hint.
+    let v2 = |spacing: u32| {
+        let mut out = v1[..v1.len() - 8].to_vec();
+        put_u32(&mut out, 8, 2);
+        out.extend_from_slice(&[0; 8]);
+        for v in [spacing, scarletbook::seek::DEFAULT_MAX_HINTS as u32, 0, 0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&[0; 8]);
+        out
+    };
+    assert!(load_forged(&area, n, v2(7)).is_ok());
+    refused(v2(scarletbook::seek::DEFAULT_HINT_SPACING), "version 2 adding nothing");
+
+    let options = IndexOptions::new().with_interval(16).with_hints(7, 1);
+    let bytes = AreaIndex::new(&area, n, options).unwrap().to_bytes();
+    assert_eq!((u32_at(&bytes, 8), bytes[14]), (2, 0), "version 2, no fingerprint");
+    let hints = bytes.len() - 8 - 24;
+    let mut fingerprint = bytes.clone();
+    fingerprint[hints] = 1;
+    refused(fingerprint, "a fingerprint without its flag");
+    // Two hints, of a saved maximum of 1 (or 2).
+    let two = |most: u32| {
+        let mut out = bytes[..bytes.len() - 8].to_vec();
+        put_u32(&mut out, hints + 12, most);
+        put_u32(&mut out, hints + 16, 2);
+        for v in [0u32, 0, 8, 2] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&[0; 8]);
+        out
+    };
+    assert!(load_forged(&area, n, two(2)).is_ok());
+    refused(two(1), "more hints than the saved maximum");
+
+    let options = IndexOptions::new().with_interval(16).with_hints(8, scarletbook::seek::MAX_HINTS);
+    let index = AreaIndex::new(&area, n, options).unwrap();
+    let bytes = index.to_bytes();
+    assert_eq!(AreaIndex::from_bytes(&area, n, &bytes, usize::MAX).unwrap(), index);
+}
+
+/// Small enough for Miri (#465, surviving mutants), reading no sector: saved confirmations
+/// (format version 3) are refused with their reserved field set, without the fingerprint
+/// flag, none of them, at an LSN outside the area or with `u` past the largest frame
+/// number. Loaded within 16 bytes, the lowest of two goes.
+#[test]
+fn confirmations_at_their_bounds() {
+    let (image, area) = harness::seek_area();
+    let n = image.sector_count();
+    // One confirmation at LSN 0, `u` 0, digest 7, of at most one hint kept.
+    let mut one =
+        include_bytes!("regressions/seek_index/crash-122027e767ea9c1aba1588f02d41d45af9969961").to_vec();
+    one[92] = 1;
+    assert_eq!((u32_at(&one, 8), one[14], u32_at(&one, 104), one.len()), (3, 2, 1, 128));
+    assert!(AreaIndex::from_bytes(&area, n, &harness::with_checksum(&one), usize::MAX).is_ok());
+    let refused = |forged: Vec<u8>, what: &str| {
+        let loaded = AreaIndex::from_bytes(&area, n, &harness::with_checksum(&forged), usize::MAX);
+        assert!(
+            matches!(loaded, Err(Error::InvalidArgument("seek index confirmations invalid"))),
+            "{what}: {loaded:?}"
+        );
+    };
+    let mut reserved = one.clone();
+    put_u32(&mut reserved, 108, 1);
+    refused(reserved, "reserved field set");
+    let mut unflagged = one.clone();
+    unflagged[14] = 0;
+    unflagged[80..88].copy_from_slice(&[0; 8]);
+    refused(unflagged, "no fingerprint flag");
+    let mut none = one[..112].to_vec();
+    put_u32(&mut none, 104, 0);
+    refused(none, "no confirmation");
+    let mut outside = one.clone();
+    put_u32(&mut outside, 112, u32_at(&one, 20) + 1);
+    refused(outside, "LSN past the area");
+    let mut past = one.clone();
+    put_u32(&mut past, 116, MAX_NEXT_ACCEPTABLE);
+    refused(past, "u past the largest frame number");
+
+    // Two, of at most two hints kept: within 16 bytes, LSN 1's is kept.
+    let mut two = one.clone();
+    two[92] = 2;
+    put_u32(&mut two, 104, 2);
+    for v in [1u32, 0, 8, 0] {
+        two.extend_from_slice(&v.to_le_bytes());
+    }
+    let two = harness::with_checksum(&two);
+    assert_eq!(AreaIndex::from_bytes(&area, n, &two, usize::MAX).unwrap().confirmation_count(), 2);
+    let loaded = AreaIndex::from_bytes(&area, n, &two, 16).unwrap();
+    assert_eq!(loaded.confirmation_count(), 1);
+    let saved = loaded.to_bytes();
+    assert_eq!(u32_at(&saved, saved.len() - 8 - 16), 1, "the lowest went");
+}
+
+/// Small enough for Miri (#465, surviving mutants): indexes built from two images (here
+/// the same bytes opened twice), without fingerprints, are not merged, though their
+/// checkpoints agree. An index merging a shorter one of its image keeps its malformed
+/// sectors (sector 10), unchanged.
+#[test]
+fn merging_keeps_to_one_image_and_the_farther_frontier() {
+    let (mut x, area) = harness::seek_area();
+    let (mut y, _) = harness::seek_area();
+    let n = x.sector_count();
+    let options = IndexOptions::new().with_interval(4);
+    let mut a = AreaIndex::new(&area, n, options).unwrap();
+    a.extend(&mut x, 1).unwrap();
+    let mut b = AreaIndex::new(&area, n, options).unwrap();
+    b.extend(&mut y, 1).unwrap();
+    assert_eq!(a.to_bytes(), b.to_bytes(), "the same checkpoints");
+    let before = a.clone();
+    assert!(matches!(a.merge(&b), Err(Error::InvalidArgument("seek indexes of two images"))));
+    assert_eq!(a, before);
+
+    a.extend(&mut x, 13).unwrap();
+    let mut short = AreaIndex::new(&area, n, options).unwrap();
+    short.extend(&mut x, 1).unwrap();
+    assert!(short.checkpoint_count() < a.checkpoint_count());
+    let bytes = a.to_bytes();
+    assert_eq!(u32_at(&bytes, 48), 1, "sector 10 kept");
+    a.merge(&short).unwrap();
+    assert_eq!(a.to_bytes(), bytes);
+}
+
+/// A damage checkpoint as saved: LSN, runs before it, `a`, `c - r` and malformed count
+/// (digest 0, no lost stretch).
+type DamagePoint = (u32, u32, u32, u32, u64);
+
+/// `plain`, saved bytes of an index without damage record or seek hints, with a damage
+/// record of these runs, checkpoints and malformed LSNs, and room for the checksum.
+fn with_damage(plain: &[u8], runs: &[(u32, u32)], points: &[DamagePoint], malformed: &[u32]) -> Vec<u8> {
+    let mut bytes = plain[..plain.len() - 8].to_vec();
+    bytes[14] |= 4;
+    for v in [runs.len() as u32, points.len() as u32, malformed.len() as u32, 0] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    for &(s, e) in runs {
+        bytes.extend_from_slice(&[s.to_le_bytes(), e.to_le_bytes()].concat());
+    }
+    for &(lsn, r, a, back, m) in points {
+        for v in [lsn, r, a, back] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&m.to_le_bytes());
+        bytes.extend_from_slice(&[0; 16]);
+    }
+    for &m in malformed {
+        bytes.extend_from_slice(&m.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0; 8]);
+    bytes
+}
+
+/// Small enough for Miri (#465, surviving mutants), reading no sector: forged damage records
+/// are refused with a run past the area, empty or reversed, or a checkpoint off the interval's
+/// boundaries, repeated, counting the wrong runs, inside a run, with `a` past the largest frame
+/// number plus one or decreasing, or counting more malformed sectors than lie below it; one at
+/// the largest `a`, and one counting 4096 malformed sectors, load. Under Miri, without the
+/// 4096.
+#[test]
+fn damage_records_at_their_bounds() {
+    let (image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let plain = AreaIndex::new(&area, n, IndexOptions::new().with_interval(2)).unwrap().to_bytes();
+    let end = u32_at(&plain, 20) + 1;
+    let load = |runs: &[(u32, u32)], points: &[DamagePoint]| {
+        load_forged(&area, n, with_damage(&plain, runs, points, &[]))
+    };
+    assert!(load(&[(0, 1)], &[(2, 1, 0, 0, 0)]).is_ok());
+    assert!(load(&[(0, 1)], &[(2, 1, MAX_NEXT_ACCEPTABLE, 0, 0)]).is_ok());
+    for (runs, points, what) in [
+        (&[(0, 1), (end, end + 1)][..], &[(2, 1, 0, 0, 0)][..], "a run past the area"),
+        (&[(1, 1)], &[(2, 1, 0, 0, 0)], "an empty run"),
+        (&[(1, 0)], &[(2, 1, 0, 0, 0)], "a run ending before it starts"),
+        (&[(0, 1)], &[(3, 1, 0, 0, 0)], "off the boundaries"),
+        (&[(0, 1)], &[(end, 1, 0, 0, 0)], "past the area"),
+        (&[(0, 1)], &[(2, 1, 0, 0, 0), (2, 1, 0, 0, 0)], "repeated"),
+        (&[(4, 5)], &[(2, 0, 0, 0, 0)], "after no run"),
+        (&[(0, 1)], &[(2, 2, 0, 0, 0)], "counting the wrong runs"),
+        (&[(0, 1), (2, 5)], &[(4, 1, 0, 0, 0)], "inside a run"),
+        (&[(0, 1)], &[(2, 1, MAX_NEXT_ACCEPTABLE + 1, 0, 0)], "a past the largest"),
+        (&[(0, 1)], &[(2, 1, 5, 0, 0), (4, 1, 4, 0, 0)], "a decreasing"),
+    ] {
+        let loaded = load(runs, points);
+        assert!(
+            matches!(loaded, Err(Error::InvalidArgument("seek index damage record invalid"))),
+            "{what}: {loaded:?}"
+        );
+    }
+
+    if cfg!(miri) {
+        return;
+    }
+    // In an area of 10 000 sectors at interval 1, a checkpoint at 5000 counting the 4096
+    // malformed sectors 1..=4096 below it loads; counting 5001, more than its sectors, with
+    // the 4096 kept, it is refused.
+    let (_, mut area) = harness::seek_area();
+    area.audio_end_lsn = 9_999;
+    let n = 10_000;
+    let plain = AreaIndex::new(&area, n, IndexOptions::new().with_interval(1)).unwrap().to_bytes();
+    let malformed: Vec<u32> = (1..=4096).collect();
+    let load =
+        |m: u64| load_forged(&area, n, with_damage(&plain, &[(0, 1)], &[(5000, 1, 0, 0, m)], &malformed));
+    assert!(load(4096).is_ok());
+    let loaded = load(5001);
+    assert!(matches!(loaded, Err(Error::InvalidArgument("seek index damage record invalid"))), "{loaded:?}");
+}
