@@ -21,8 +21,8 @@ use proptest::prelude::*;
 use scarletbook::audio::FRAME_BYTES_PER_CHANNEL;
 use scarletbook::read_at::unreadable_error;
 use scarletbook::{
-    AudioFrame, Disc, Error, FrameContent, FrameStatus, IndexOptions, ReadAt, ReadAtReader, SeekPolicy, Slot,
-    Speculation, SpeculativeOptions, TrackFrame,
+    AreaIndex, AudioFrame, Disc, Error, FrameContent, FrameStatus, IndexOptions, ReadAt, ReadAtReader,
+    ResumedFrom, SeekPolicy, Slot, Speculation, SpeculativeOptions, TrackFrame,
 };
 
 const SLOT: Slot = Slot::TwoChannel;
@@ -689,4 +689,48 @@ fn verification_ends_with_unreadable_sectors() {
         events.iter().all(|e| matches!(e.speculation, Speculation::Unverified { .. })) && !events.is_empty(),
         "{events:?}"
     );
+}
+
+/// A pass that builds a seek index stops with an error at a sector its reader reports
+/// unreadable during the pass, not marked before it, as at a marked one.
+#[test]
+fn a_pass_stops_at_a_sector_the_reader_reports() {
+    let (image, audio) = dst_disc(if cfg!(miri) { 4 } else { 12 });
+    let bad = (audio.len() / 2, audio.len() / 2 + 1);
+    let mut disc = Disc::open(ReadAtReader::new(Flaky::new(image, bad))).unwrap();
+    disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(2)).unwrap();
+    let e = disc.extend_seek_index(SLOT, 1 << 20).unwrap_err();
+    assert!(matches!(e, Error::SectorUnreadable { lsn, .. } if lsn == (AUDIO_LSN + bad.0) as u64), "{e:?}");
+}
+
+/// A cursor that resumes from a seek index checkpoint and meets a sector its reader reports
+/// unreadable while it rebuilds the frame under assembly there, or at the checkpoint's own
+/// sector, gives what a scan from the first sector gives with that sector marked.
+#[test]
+fn a_sector_reported_while_resuming_reads_as_a_scan() {
+    let n = if cfg!(miri) { 8 } else { 40 };
+    let (image, _) = dst_disc(n);
+    let options = IndexOptions::new().with_interval(4);
+    let mut clean = Disc::open(Cursor::new(image.clone())).unwrap();
+    clean.enable_seek_index(SLOT, options).unwrap();
+    while !clean.extend_seek_index(SLOT, 1 << 20).unwrap() {}
+    let saved = clean.seek_index(SLOT).unwrap().to_bytes();
+    let (area, sectors) = (clean.toc().areas[0].clone(), clean.toc().sectors);
+    let first = n * 3 / 4;
+    let c = clean.frames_cursor(SLOT, scarletbook::FrameSpan::Range(first, n), Default::default()).unwrap();
+    let mut frames = clean.read_frames(c);
+    frames.by_ref().for_each(|f| drop(f.unwrap()));
+    let ResumedFrom::Checkpoint { lsn, replay_from, .. } = frames.into_cursor().resumed_from() else {
+        panic!("not from a checkpoint")
+    };
+    assert!(replay_from < lsn, "a frame under assembly at the checkpoint");
+    for s in replay_from..=lsn {
+        let a = s as usize - AUDIO_LSN;
+        let want = raw(&mut marked(image.clone(), (a, a + 1)), (first, n));
+        let mut disc = Disc::open(ReadAtReader::new(Flaky::new(image.clone(), (a, a + 1)))).unwrap();
+        let index = AreaIndex::from_bytes(&area, sectors, &saved, usize::MAX).unwrap();
+        disc.set_seek_index(SLOT, index).unwrap();
+        assert_eq!(raw(&mut disc, (first, n)), want, "sector {s} of {replay_from}..={lsn}");
+        assert_eq!(disc.unreadable_sectors().ranges(), [(s, 1)]);
+    }
 }
