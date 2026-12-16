@@ -1117,7 +1117,7 @@ impl ReadAt for FailsAt {
 /// A cursor that resumed from a damage checkpoint and then finds that checkpoint's sector
 /// unreadable, reported by the reader, starts afresh from the first sector (#465): what it
 /// records is that scan's runs alone, not added to the runs it resumed with, so the index
-/// that takes it saves bytes that load.
+/// that takes it resumes past that sector next time, and saves bytes that load.
 #[test]
 fn a_reader_failing_at_the_damage_checkpoint() {
     let (image, playtime, _) = frames_disc(16);
@@ -1133,6 +1133,10 @@ fn a_reader_failing_at_the_damage_checkpoint() {
     reader.bad.store(at, Ordering::Relaxed);
     let (_, _, _, from) = raw(&mut disc, range);
     assert_eq!(from, ResumedFrom::Start);
+    // The record the scan replaced it with holds that sector as a run, once: the range
+    // resumes past it, though the reader still fails there.
+    let (_, _, _, again) = raw(&mut disc, range);
+    assert!(matches!(again, ResumedFrom::Checkpoint { lsn, .. } if lsn > at), "{again:?}");
     let (area, n) = area(&disc);
     let index = disc.seek_index(SLOT).unwrap();
     let bytes = index.to_bytes();
