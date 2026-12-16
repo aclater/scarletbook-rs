@@ -194,6 +194,11 @@ fn track_audio_reports_a_suspect_reading() {
     let c = it.into_cursor();
     assert_eq!((c.claim(), c.claim_lsn(), c.suspect()), (Some(id), Some(lsn), Some(Suspect::AreaLayout)));
     assert_eq!((c.missing_frames(), c.invalid_dst_frames()), (missing, invalid));
+    // The borrowing frames iterator reports it as well.
+    let mut it = disc.range_frames(SLOT, 990, 1000).unwrap();
+    it.by_ref().for_each(|f| drop(f.unwrap()));
+    assert!(matches!(it.speculation(), Speculation::Pending { .. }), "{:?}", it.speculation());
+    assert_eq!(it.suspect(), Some(Suspect::AreaLayout));
 
     // Without a disc, a cursor checks the end of the image itself.
     let n = disc.toc().sectors;
@@ -852,4 +857,71 @@ fn a_cancelled_search_starts_again() {
     let got: Vec<TrackFrame> = it.by_ref().map(Result::unwrap).collect();
     assert_eq!(got, want);
     assert_eq!(it.into_cursor().resumed_from(), uncancelled);
+}
+
+/// Plain DSD frames `0..n` of 2 channels, one track over them.
+fn dsd_image(n: u32) -> Vec<u8> {
+    let fs: Vec<PFrame> = (0..n)
+        .map(|k| PFrame { number: k, dst: false, data: vec![k as u8; 2 * FRAME_BYTES_PER_CHANNEL] })
+        .collect();
+    image(&fs, n)
+}
+
+/// A decoding cursor holds at most one group of positions ahead of the caller on the calling
+/// thread (see `MAX_PARALLEL_BATCH`), so its progress stays within that group and the read
+/// in progress; a smaller group chosen mid-reading, below the positions already held,
+/// returns the same frames (see `TrackAudioCursor::with_dst_lanes`). An exact cursor has
+/// no claim, keeps no stored content until asked, and names its area's channel count.
+#[test]
+fn read_ahead_stays_within_a_group() {
+    use scarletbook::dst::MAX_LANES;
+    let img = dsd_image(40);
+    let want = plain_audio(&img, 0, 40);
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    let c = disc.audio_cursor(SLOT, FrameSpan::Track(1), CursorOptions::new()).unwrap();
+    let mut c = c.with_dst_lanes(MAX_LANES).unwrap();
+    // One thread: the window is one group.
+    #[cfg(feature = "parallel")]
+    c.set_decode_on(scarletbook::DecodeOn::CallingThread);
+    assert_eq!(c.claim(), None, "exact positions");
+    assert!(!c.keeps_stored());
+    let p = c.progress();
+    let mut it = disc.read_track_audio(c);
+    assert_eq!(it.channels(), 2);
+    // One more than a group: the second group is held, all but its first frame.
+    let k = MAX_LANES + 1;
+    let mut got: Vec<AudioFrame> = it.by_ref().take(k).map(Result::unwrap).collect();
+    let most = ((k + MAX_LANES) * 2 * FRAME_BYTES_PER_CHANNEL).div_ceil(S) as u64 + 32;
+    assert!(p.get().0 <= most, "{} sectors read for {k} frames", p.get().0);
+    let c = it.into_cursor().with_dst_lanes(1).unwrap();
+    got.extend(decoded(&mut disc, c));
+    assert_eq!(got, want);
+
+    let mut c = disc.audio_cursor(SLOT, FrameSpan::Track(1), CursorOptions::new()).unwrap();
+    c.keep_stored().unwrap();
+    assert!(c.keeps_stored());
+}
+
+/// `deinterleave` refuses each mismatch alone: no channels, a channel past the count, a
+/// frame of the wrong size, an output of the wrong size.
+#[test]
+fn deinterleave_refuses_each_mismatch() {
+    use scarletbook::audio::deinterleave;
+    let frame: Vec<u8> = (0..2 * FRAME_BYTES_PER_CHANNEL).map(|i| (i % 2) as u8).collect();
+    let mut out = vec![9u8; FRAME_BYTES_PER_CHANNEL];
+    deinterleave(&frame, 2, 1, &mut out).unwrap();
+    assert!(out.iter().all(|&b| b == 1));
+    let mut short = vec![0u8; FRAME_BYTES_PER_CHANNEL - 1];
+    let cases: [(&[u8], u8, u8, &mut [u8]); 4] = [
+        (&[], 0, 0, &mut out.clone()),
+        (&frame, 2, 2, &mut out.clone()),
+        (&frame[1..], 2, 0, &mut out.clone()),
+        (&frame, 2, 0, &mut short),
+    ];
+    for (i, (frame, channels, channel, out)) in cases.into_iter().enumerate() {
+        assert!(
+            matches!(deinterleave(frame, channels, channel, out), Err(Error::InvalidArgument(_))),
+            "case {i}"
+        );
+    }
 }
