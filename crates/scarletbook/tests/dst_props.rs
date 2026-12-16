@@ -197,6 +197,36 @@ fn decode_many_without_enough_outputs() {
     assert_eq!(&a[..3], &[1, 2, 3]);
 }
 
+/// Each error names its rule of specification 5, 5.6, in the table's order; a caller error
+/// names none.
+#[test]
+fn errors_name_their_rules() {
+    use DstError::*;
+    let rules = [
+        FrameTooShort,
+        Stuffing,
+        HeaderTruncated,
+        Resolution,
+        SegmentLength,
+        TooManySegments,
+        TableNumber,
+        TooManyTables,
+        ChannelMapping,
+        SegmentCountMismatch,
+        CoefficientCoding,
+        CoefficientRange,
+        PtableCoding,
+        PtableRange,
+        ArithmeticCode,
+        UnreadCodeBits,
+        CodeOutOfRange,
+    ];
+    for (k, e) in rules.into_iter().enumerate() {
+        assert_eq!(usize::from(e.rule()), k + 1, "{e:?}");
+    }
+    assert_eq!(InvalidArguments.rule(), 0);
+}
+
 /// Found by the round trip in CI: a one-entry ptable whose generated value was not 128.
 #[test]
 #[cfg_attr(miri, ignore = "decodes full frames")]
