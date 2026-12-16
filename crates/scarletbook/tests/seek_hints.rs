@@ -549,3 +549,56 @@ fn a_provisional_reading_of_another_area_is_not_absorbed() {
     while !own.extend(disc.image_mut(), 1 << 20).unwrap() {}
     assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
 }
+
+/// Seek hints found stale are all dropped at once (4.2 item 8 locator samples are the
+/// reader's to keep or not): on an image with the same layout but frames numbered one
+/// higher, the first reading near a saved hint finds it does not match and searches; a
+/// later reading near another saved hint searches without meeting it. One warning in all,
+/// and both readings give that image's positions.
+#[test]
+fn stale_hints_are_dropped_once_found() {
+    let n = if cfg!(miri) { 60 } else { 240 };
+    let numbered = |offset: u32| {
+        let fs: Vec<PFrame> = (0..n)
+            .map(|k| PFrame { number: k + offset, dst: false, data: vec![k as u8; 2 * 4704] })
+            .collect();
+        let tracks = (0..2).map(|i| TrackSpec { start: i * n / 2, duration: n / 2 }).collect();
+        Spec { channels: 2, playtime: n, tracks, audio: pack(&fs) }.build()
+    };
+    let ranges = [(n / 4, n / 4 + 6), (n * 3 / 4, n * 3 / 4 + 6)];
+    let options = SpeculativeOptions::new().with_min_gap_sectors(16);
+    let mut first = Disc::open(Cursor::new(numbered(0))).unwrap();
+    first.enable_seek_index(Slot::TwoChannel, IndexOptions::new()).unwrap();
+    first.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options)).unwrap();
+    for r in ranges {
+        read(&mut first, r);
+    }
+    let saved = first.seek_index(Slot::TwoChannel).unwrap().to_bytes();
+
+    let other = numbered(1);
+    let mut plain = Disc::open(Cursor::new(other.clone())).unwrap();
+    let mut disc = Disc::open(Cursor::new(other)).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let index = AreaIndex::from_bytes(&area, disc.toc().sectors, &saved, DEFAULT_INLINE_BUDGET).unwrap();
+    disc.set_seek_index(Slot::TwoChannel, index).unwrap();
+    disc.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options)).unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&lines);
+    disc.set_log(scarletbook::log::Log::new(scarletbook::log::Level::Warn, move |_, m| {
+        sink.lock().unwrap().push(m.to_string());
+    }));
+    for r in ranges {
+        let (got, c) = read(&mut disc, r);
+        assert_eq!(got, read(&mut plain, r).0, "{r:?}");
+        // Under Miri (60 frames) the second reading begins at a hint, without a search.
+        if !cfg!(miri) || r == ranges[0] {
+            assert!(
+                matches!(c.resumed_from(), ResumedFrom::Speculative { probes, .. } if probes > 0),
+                "{r:?}: {:?}",
+                c.resumed_from()
+            );
+        }
+    }
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.iter().filter(|l| l.contains("seek hint")).count(), 1, "{lines:?}");
+}
