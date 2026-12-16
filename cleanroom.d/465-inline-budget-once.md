@@ -1,0 +1,1 @@
+| 2026-12-16 | `AreaIndex::from_bytes` sets the inline budget once (#465) | Seek index code only (`seek/persist.rs`): a redundant assignment removed, no change in behaviour; own derivation from the code, found by the cargo-mutants triage. No new sources consulted. |
