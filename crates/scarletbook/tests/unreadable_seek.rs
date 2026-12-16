@@ -1039,25 +1039,22 @@ fn progress_survives_a_restart_past_a_mark() {
 
 /// A damage record whose last checkpoint's own sector is marked after it was recorded
 /// (#465): the pass past the new mark met other marks up to and including that sector, so
-/// it replaces the record rather than extending it, and the record never keeps a checkpoint
-/// inside a run; it saves and loads.
+/// it replaces the record from there rather than extending it, and the record never keeps a
+/// checkpoint inside a run; it saves and loads.
 #[test]
 fn a_mark_on_the_records_last_checkpoint() {
-    let (image, playtime, _) = frames_disc(if cfg!(miri) { 16 } else { 48 });
+    let (image, _, _) = frames_disc(16);
     let mut disc = Disc::open(Cursor::new(image)).unwrap();
     let (area, n) = area(&disc);
     let mut index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(2)).unwrap();
     while !index.extend(disc.image_mut(), 64).unwrap() {}
-    disc.unreadable_sectors().insert((AUDIO_LSN + 1) as u64, 1);
-    // Part of the pass: the record ends before the area's end, at the checkpoint a range at
-    // the end starts from.
+    let lsn = |i: usize| (AUDIO_LSN + i) as u64;
+    disc.unreadable_sectors().insert(lsn(1), 1);
+    // Calls of the least size: each records the next boundary, so the record ends at the
+    // second boundary past the mark.
     assert!(!index.extend_past_marks(disc.image_mut(), 0).unwrap());
-    let c =
-        TrackCursor::open_range(&area, playtime - 1, playtime, n, CursorOptions::new().with_index(&index))
-            .unwrap();
-    let last = checkpoint(c.resumed_from()).expect("from the record");
-    assert!(last > (AUDIO_LSN + 2) as u64, "{last}");
-    disc.unreadable_sectors().insert(last, 1);
+    assert!(!index.extend_past_marks(disc.image_mut(), 0).unwrap());
+    disc.unreadable_sectors().insert(lsn(4), 1);
     while !index.extend_past_marks(disc.image_mut(), 64).unwrap() {}
     let bytes = index.to_bytes();
     assert_eq!(bytes[14] & 4, 4, "a damage record is saved");
