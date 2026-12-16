@@ -416,9 +416,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check advisories bans licenses sources
+      # cargo-deny's release binary, pinned by version and SHA-256, instead of
+      # EmbarkStudios/cargo-deny-action: that action builds a Docker image, and Docker Hub
+      # refused the runners (401, then 429). Same version (the action's v2.1.5 used 0.22.2),
+      # arguments and deny.toml. The hash is the one cargo-deny publishes with the release
+      # (cargo-deny-0.22.2-x86_64-unknown-linux-musl.tar.gz.sha256).
+      - name: Install cargo-deny
+        env:
+          DENY_VERSION: 0.22.2
+          DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+        run: |
+          name="cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/$name.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 "$name/cargo-deny"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: |
+          cargo-deny --version
+          cargo-deny --log-level warn --manifest-path ./Cargo.toml --all-features \
+            check advisories bans licenses sources
 
   # One job per fuzz target, in parallel (#76): 30 s each on pull requests, 60 s on main.
   # fuzz-long.yml does the long runs. The last step checks that this list is every target.
