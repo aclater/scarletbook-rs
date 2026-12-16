@@ -522,3 +522,31 @@ fn speculative_equals_exact_from_every_frame_with_track_starts() {
         }
     }
 }
+
+/// A provisional reading of one area, made without an index, is not taken by the index of
+/// another area (#465): its own area's index takes it and settles it.
+#[test]
+#[cfg_attr(miri, ignore = "reads thousands of sectors")]
+fn a_provisional_reading_of_another_area_is_not_absorbed() {
+    let (mut disc, _, _) = open(image(0, 4));
+    let area = disc.toc().areas[0].clone();
+    let n = disc.toc().sectors;
+    speculative(&mut disc);
+    let (_, mut c) = read(&mut disc, RANGES[1]);
+    assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let mut wrong = AreaIndex::new(&other, n, IndexOptions::new()).unwrap();
+    let taken = wrong.absorb(&mut c);
+    println!("other area: {taken:?}, claims {}", wrong.pending_claim_count());
+    let mut sized = AreaIndex::new(&area, n + 1, IndexOptions::new()).unwrap();
+    let taken = sized.absorb(&mut c);
+    println!("other image size: {taken:?}, claims {}", sized.pending_claim_count());
+    let mut own = AreaIndex::new(&area, n, IndexOptions::new()).unwrap();
+    own.absorb(&mut c).unwrap();
+    println!("own: claims {}", own.pending_claim_count());
+    while !own.extend(disc.image_mut(), 1 << 20).unwrap() {}
+    println!("own after extend: {:?}, events {:?}", c.speculation(), own.take_events());
+    assert_eq!(wrong.pending_claim_count(), 0, "taken by the index of another area");
+    assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
+}
