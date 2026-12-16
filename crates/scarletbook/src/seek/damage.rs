@@ -595,6 +595,25 @@ mod tests {
         assert_eq!(chosen(13, &[run]), None);
     }
 
+    /// The next boundary a damage record can hold past a marked one: the first past the
+    /// run that holds it, on the grid from the area's first sector.
+    #[test]
+    fn the_next_unmarked_boundary_is_past_the_run() {
+        let (image, area, _) = crate::audio::tests_support::area(4);
+        let mut ix =
+            crate::seek::AreaIndex::new(&area, image.sector_count(), crate::seek::IndexOptions::new())
+                .unwrap();
+        // The grid of an area from sector 100 to 139, every 10 sectors.
+        (ix.start, ix.end, ix.interval) = (100, 140, 10);
+        let marks = crate::control::UnreadableSectors::new();
+        assert_eq!(ix.next_unmarked_boundary(105, &marks), Some(110));
+        marks.insert(110, 3);
+        assert_eq!(ix.next_unmarked_boundary(105, &marks), Some(120));
+        assert_eq!(ix.next_unmarked_boundary(100, &marks), Some(120));
+        marks.insert(120, 11);
+        assert_eq!(ix.next_unmarked_boundary(105, &marks), None);
+    }
+
     #[test]
     fn first_differences() {
         let to = 100;

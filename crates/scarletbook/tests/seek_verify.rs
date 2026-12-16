@@ -847,3 +847,40 @@ fn a_read_on_a_disc_while_its_clone_verifies() {
         }
     }
 }
+
+/// Small enough for Miri (#465, surviving mutants): condition (b) of 4.2 item 8 at its
+/// bound, the frame under assembly at `L` numbered `u` itself. Frame 40 spans three sectors,
+/// and a frame numbered 39 starts in its last, `L`: a provisional reading of frames 40 on
+/// from `L` misses frame 40, which the specification's reading delivers, so the reading is
+/// refuted, exact from 41.
+#[test]
+fn a_frame_under_assembly_numbered_u_refutes() {
+    let mut fs: Vec<PFrame> =
+        (0..48).map(|k| PFrame { number: k, dst: true, data: vec![k as u8; 1500] }).collect();
+    fs[40].data = vec![0xEE; 5000];
+    fs.insert(41, PFrame { number: 39, dst: true, data: vec![0x39; 1500] });
+    let tracks = vec![TrackSpec { start: 0, duration: 48 }];
+    let img = Spec { channels: 2, playtime: 48, tracks, audio: pack(&fs) }.build();
+    let mut plain = Disc::open(Cursor::new(img.clone())).unwrap();
+    let c = plain.frames_cursor(Slot::TwoChannel, FrameSpan::Range(40, 45), CursorOptions::new()).unwrap();
+    let (want, _) = read(&mut plain, c);
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    disc.enable_seek_index(Slot::TwoChannel, IndexOptions::new().with_interval(4)).unwrap();
+    let options = SpeculativeOptions::new().with_min_gap_sectors(0);
+    disc.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options)).unwrap();
+    let c = disc.frames_cursor(Slot::TwoChannel, FrameSpan::Range(40, 45), CursorOptions::new()).unwrap();
+    let (got, c) = read(&mut disc, c);
+    assert!(
+        matches!(c.resumed_from(), ResumedFrom::Speculative { lsn, .. } if lsn > 0),
+        "{:?}",
+        c.resumed_from()
+    );
+    assert_ne!(got[0], want[0], "frame 40 is missed");
+    assert_eq!(got[1..], want[1..]);
+    let events = verify_all(&mut disc);
+    let Speculation::Refuted { first, exact_from, .. } = c.speculation() else {
+        panic!("{:?}", c.speculation())
+    };
+    assert_eq!((first, exact_from), (40, 41));
+    assert_eq!(events.len(), 1);
+}
