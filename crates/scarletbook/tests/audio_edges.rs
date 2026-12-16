@@ -925,3 +925,136 @@ fn deinterleave_refuses_each_mismatch() {
         );
     }
 }
+
+/// A provisional start at an earlier provisional reading's checkpoint rebuilds the frame
+/// under assembly there from the sectors before it (Lemma B of #68), however far into the
+/// frame the checkpoint lies: for every first frame near that reading, the positions are
+/// those of an exact read, and the reading costs a few sectors, not a pass.
+#[test]
+fn provisional_checkpoints_serve_every_first_frame() {
+    // Under Miri a shorter area, and every eighth first frame.
+    let (n, step) = if cfg!(miri) { (160, 8) } else { (1000, 1) };
+    let (a, b) = (n / 2, n / 2 + n / 5);
+    let img = image(&frames(n), n);
+    let mut disc = Disc::open(Cursor::new(img.clone())).unwrap();
+    disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(4).with_hints(0, 0)).unwrap();
+    let options = SpeculativeOptions::new().with_min_gap_sectors(16);
+    disc.set_seek_policy(SLOT, SeekPolicy::Speculative(options)).unwrap();
+    let c = disc.frames_cursor(SLOT, FrameSpan::Range(a, b), CursorOptions::new()).unwrap();
+    read(&mut disc, c);
+    let (mut from_checkpoints, mut readings) = (0, 0);
+    for first in (a + 1..b).step_by(step) {
+        readings += 1;
+        let mut c =
+            disc.frames_cursor(SLOT, FrameSpan::Range(first, first + 1), CursorOptions::new()).unwrap();
+        let progress = c.progress();
+        let (got, c) = read(&mut disc, c);
+        assert_eq!(got, plain_frames(&img, first, first + 1), "first {first}");
+        if matches!(c.resumed_from(), ResumedFrom::Speculative { probes: 0, .. }) {
+            from_checkpoints += 1;
+            assert!(progress.get().0 < 40, "first {first}: {} sectors read", progress.get().0);
+        }
+    }
+    assert!(from_checkpoints * 2 > readings, "{from_checkpoints} from checkpoints");
+}
+
+/// Without seek hints, the checkpoints an exact read records reach the disc's index, from
+/// the disc's iterators and through a continuation of a cursor read on its own (crate::Disc
+/// docs); a continuation that starts from the index, not reusing the cursor before it,
+/// keeps recording for the disc's index. Frames and decoded audio alike.
+#[test]
+fn continuations_keep_the_disc_index_growing() {
+    let n = if cfg!(miri) { 40 } else { 120 };
+    let img = image(&frames(n), n);
+    let open = || {
+        let mut disc = Disc::open(Cursor::new(img.clone())).unwrap();
+        disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(8).with_hints(0, 0)).unwrap();
+        disc
+    };
+    let frontier = |disc: &Disc<Cursor<Vec<u8>>>| disc.seek_index(SLOT).unwrap().frontier();
+
+    // From the disc's iterators.
+    let mut disc = open();
+    let start = frontier(&disc);
+    disc.range_frames(SLOT, 0, n / 4).unwrap().for_each(|f| drop(f.unwrap()));
+    assert!(frontier(&disc) > start, "an exact read joins the index");
+
+    // Frames: a cursor read on its own, continued forward, then behind it.
+    let mut disc = open();
+    let mut c = disc.frames_cursor(SLOT, FrameSpan::Range(0, n / 4), CursorOptions::new()).unwrap();
+    while let Some(f) = c.next_frame(disc.image_mut()) {
+        f.unwrap();
+    }
+    assert_eq!(frontier(&disc), start, "not taken yet");
+    let c = disc.range_continuation(SLOT, n / 3, n / 3 + 2).unwrap().frames(c);
+    let taken = frontier(&disc);
+    assert!(taken > start, "the continuation took the cursor's checkpoints");
+    let cont = disc.range_continuation(SLOT, n / 8, n).unwrap();
+    assert_eq!(cont.log_frames(&c), Opening::FromIndex);
+    let c = cont.frames(c);
+    assert_eq!(read(&mut disc, c).0, plain_frames(&img, n / 8, n));
+    assert!(frontier(&disc) > taken, "the cursor from the index records for the disc");
+
+    // Decoded audio, likewise.
+    let mut disc = open();
+    let mut c = disc.audio_cursor(SLOT, FrameSpan::Range(0, n / 4), CursorOptions::new()).unwrap();
+    while let Some(f) = c.next_frame(disc.image_mut()) {
+        f.unwrap();
+    }
+    let c = disc.range_continuation(SLOT, n / 3, n / 3 + 2).unwrap().audio(c);
+    let taken = frontier(&disc);
+    assert!(taken > start, "the continuation took the cursor's checkpoints");
+    let cont = disc.range_continuation(SLOT, n / 8, n).unwrap();
+    assert_eq!(cont.log_audio(&c), Opening::FromIndex);
+    let c = cont.audio(c);
+    assert_eq!(decoded(&mut disc, c), plain_audio(&img, n / 8, n));
+    assert!(frontier(&disc) > taken, "the cursor from the index records for the disc");
+}
+
+/// A provisional reading too short to record a provisional checkpoint, without seek hints,
+/// still joins the disc's index: verifying settles it, with one event (4.2 item 8).
+#[test]
+fn a_short_provisional_reading_is_settled() {
+    let n = if cfg!(miri) { 60 } else { 400 };
+    let img = image(&frames(n), n);
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    // Checkpoints far apart: none falls within the reading.
+    disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(4096).with_hints(0, 0)).unwrap();
+    let options = SpeculativeOptions::new().with_min_gap_sectors(16);
+    disc.set_seek_policy(SLOT, SeekPolicy::Speculative(options)).unwrap();
+    let c =
+        disc.frames_cursor(SLOT, FrameSpan::Range(n * 3 / 4, n * 3 / 4 + 1), CursorOptions::new()).unwrap();
+    let (_, c) = read(&mut disc, c);
+    assert!(matches!(c.speculation(), Speculation::Pending { lsn, .. } if lsn > 0), "{:?}", c.speculation());
+    assert_eq!(disc.seek_index(SLOT).unwrap().pending_claim_count(), 1);
+    while !disc.verify_speculation(SLOT, 1 << 20).unwrap() {}
+    let events = disc.take_seek_events(SLOT);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches!(events[0].speculation, Speculation::Confirmed { .. }), "{events:?}");
+}
+
+/// A continuation's index check refuses an index of another image size, which the
+/// `_indexed` methods then do not use.
+#[test]
+fn a_continuation_checks_the_index() {
+    let disc = Disc::open(Cursor::new(image(&frames(8), 8))).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let n = disc.toc().sectors;
+    let cont = disc.range_continuation(SLOT, 0, 4).unwrap();
+    cont.check_index(&AreaIndex::new(&area, n, IndexOptions::new()).unwrap()).unwrap();
+    let other = AreaIndex::new(&area, n + 1, IndexOptions::new()).unwrap();
+    assert!(matches!(cont.check_index(&other), Err(Error::InvalidArgument(_))));
+}
+
+/// A pass given exactly the sectors left to the end of the area completes the index.
+#[test]
+fn a_pass_to_the_last_sector_completes_the_index() {
+    let n = if cfg!(miri) { 12 } else { 60 };
+    let mut disc = Disc::open(Cursor::new(image(&frames(n), n))).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let (_, end) = scarletbook::audio::audio_sector_range(&area, disc.toc().sectors);
+    disc.enable_seek_index(SLOT, IndexOptions::new().with_interval(4)).unwrap();
+    let frontier = disc.seek_index(SLOT).unwrap().frontier();
+    assert!(disc.extend_seek_index(SLOT, end - frontier).unwrap(), "complete");
+    assert!(disc.seek_index(SLOT).unwrap().is_complete());
+}
