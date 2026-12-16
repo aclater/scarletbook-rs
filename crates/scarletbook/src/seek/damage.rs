@@ -620,6 +620,32 @@ mod tests {
         assert_eq!(ix.next_unmarked_boundary(105, &marks), None);
     }
 
+    /// An index takes damage checkpoints only from a recorder of its own area, interval and
+    /// first sector (#465), the guards of #476 for damage records: a recorder differing in
+    /// any one of them leaves the record empty, and one of the index's own fills it.
+    #[test]
+    fn damage_of_another_grid_is_not_taken() {
+        let (image, area, _) = crate::audio::tests_support::area(4);
+        let ix = crate::seek::AreaIndex::new(&area, image.sector_count(), crate::seek::IndexOptions::new())
+            .unwrap();
+        let mut r = ix.damage_recorder();
+        r.runs.clone_from(&record().runs);
+        r.checkpoints.clone_from(&record().checkpoints);
+        let mut other_key = ix.clone();
+        other_key.key.image_sectors += 1;
+        let mut other_interval = ix.clone();
+        other_interval.interval += 1;
+        let mut other_start = ix.clone();
+        other_start.start += 1;
+        for mut other in [other_key, other_interval, other_start] {
+            other.take_damage(&r, std::iter::empty());
+            assert!(other.damage.is_empty(), "{:?}", other.damage);
+        }
+        let mut own = ix.clone();
+        own.take_damage(&r, std::iter::empty());
+        assert_eq!(own.damage.checkpoints, record().checkpoints);
+    }
+
     #[test]
     fn first_differences() {
         let to = 100;
