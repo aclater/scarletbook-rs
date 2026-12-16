@@ -1431,12 +1431,12 @@ fn with_damage(plain: &[u8], runs: &[(u32, u32)], points: &[DamagePoint], malfor
     bytes
 }
 
-/// Small enough for Miri (#465, surviving mutants), reading no sector: forged damage
-/// records are refused with a run past the area, or a checkpoint off the interval's
-/// boundaries, repeated, counting the wrong runs, inside a run, with `a` past the largest
-/// frame number plus one or decreasing, or counting more malformed sectors than lie below
-/// it; one at the largest `a`, and one counting 4096 malformed sectors, load. Under Miri,
-/// without the 4096.
+/// Small enough for Miri (#465, surviving mutants), reading no sector: forged damage records
+/// are refused with a run past the area, empty or reversed, or a checkpoint off the interval's
+/// boundaries, repeated, counting the wrong runs, inside a run, with `a` past the largest frame
+/// number plus one or decreasing, or counting more malformed sectors than lie below it; one at
+/// the largest `a`, and one counting 4096 malformed sectors, load. Under Miri, without the
+/// 4096.
 #[test]
 fn damage_records_at_their_bounds() {
     let (image, area) = harness::seek_area();
@@ -1450,6 +1450,8 @@ fn damage_records_at_their_bounds() {
     assert!(load(&[(0, 1)], &[(2, 1, MAX_NEXT_ACCEPTABLE, 0, 0)]).is_ok());
     for (runs, points, what) in [
         (&[(0, 1), (end, end + 1)][..], &[(2, 1, 0, 0, 0)][..], "a run past the area"),
+        (&[(1, 1)], &[(2, 1, 0, 0, 0)], "an empty run"),
+        (&[(1, 0)], &[(2, 1, 0, 0, 0)], "a run ending before it starts"),
         (&[(0, 1)], &[(3, 1, 0, 0, 0)], "off the boundaries"),
         (&[(0, 1)], &[(end, 1, 0, 0, 0)], "past the area"),
         (&[(0, 1)], &[(2, 1, 0, 0, 0), (2, 1, 0, 0, 0)], "repeated"),
