@@ -227,6 +227,36 @@ fn errors_name_their_rules() {
     assert_eq!(InvalidArguments.rule(), 0);
 }
 
+/// An output that is not `channels` frames' bytes long is a caller error, whatever the frame,
+/// even a plain one that would fit.
+#[test]
+fn an_output_of_another_length_is_refused() {
+    for len in [0, 3, 2 * FL - 1, 2 * FL + 1] {
+        let mut out = vec![0u8; len];
+        assert_eq!(dst::decode(&[0x40, 7, 8], 2, &mut out), Err(DstError::InvalidArguments), "{len}");
+    }
+    let mut out = vec![0u8; 2 * FL];
+    assert_eq!(dst::decode(&[0x40, 7, 8], 2, &mut out), Ok(()));
+}
+
+/// The end-of-frame check at its threshold (specification 5, 5.5.7, and 5.8 item 2): the
+/// decoder reads 11 bits past the codeword, so two zero bytes appended to an annex 5.A frame
+/// whose padding is 2 bits leave exactly 7 code bits unread, which is accepted; a third byte
+/// is not. This frame (one channel of the test encoder's noise) has that padding.
+#[test]
+#[cfg_attr(miri, ignore = "decodes full frames")]
+fn seven_unread_code_bits_are_accepted() {
+    let mut rng = dst_enc::Rng::new(7);
+    let signal = vec![(0..FL).map(|_| rng.next_u64() as u8).collect::<Vec<u8>>()];
+    let frame = encode(&signal, &[96], &[100], &[false]);
+    let mut out = vec![0u8; FL];
+    let longer = [&frame[..], &[0, 0]].concat();
+    assert_eq!(dst::decode(&longer, 1, &mut out), Ok(()));
+    assert!(out == interleave(&signal));
+    let longer = [&frame[..], &[0, 0, 0]].concat();
+    assert_eq!(dst::decode(&longer, 1, &mut out), Err(DstError::UnreadCodeBits));
+}
+
 /// Found by the round trip in CI: a one-entry ptable whose generated value was not 128.
 #[test]
 #[cfg_attr(miri, ignore = "decodes full frames")]

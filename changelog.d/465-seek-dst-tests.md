@@ -1,0 +1,2 @@
+Changed
+- More unit tests of the seek index and the DST decoder, for mutants that `cargo mutants` found surviving: a bit read that ends at the frame's end, the cap on search reads and regula falsi with probes of 1 and 2 sectors, an output of the wrong length, exactly 7 unread code bits, a provisional reading next to unreadable sectors, another area's TOC before the audio, `AreaIndex::memory`, thinning hints out of order, and the planned start sector. Tests only; the library is unchanged (#465).
