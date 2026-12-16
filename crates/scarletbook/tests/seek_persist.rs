@@ -221,6 +221,70 @@ fn small_round_trip() {
     assert!(matches!(c.resumed_from(), ResumedFrom::Checkpoint { lsn: 16, .. }), "{:?}", c.resumed_from());
 }
 
+/// Small enough for Miri: the frames `first..end` of `area` through a cursor made with
+/// `options`, read from `image`.
+fn small_read(
+    image: &mut scarletbook::Image<Cursor<Vec<u8>>>,
+    area: &scarletbook::Area,
+    (first, end): (u32, u32),
+    options: CursorOptions<'_>,
+) -> TrackCursor {
+    let mut c = TrackCursor::open_range(area, first, end, image.sector_count(), options).unwrap();
+    while let Some(f) = c.next_frame(image) {
+        f.unwrap();
+    }
+    c
+}
+
+/// Small enough for Miri: a cursor made from an index holding checkpoints records from the
+/// first one past them, so an index holding fewer does not take it, even one whose frontier
+/// is where the cursor started; it is left as it was.
+#[test]
+fn a_cursor_of_a_fuller_index_does_not_join_an_emptier_one() {
+    let (mut image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let options = IndexOptions::new().with_interval(4);
+    let mut fuller = AreaIndex::new(&area, n, options).unwrap();
+    assert!(!fuller.extend(&mut image, 16).unwrap());
+    assert!(fuller.checkpoint_count() > 0);
+    let mut c = small_read(&mut image, &area, (0, 1), CursorOptions::new().with_index(&fuller));
+    let mut empty = AreaIndex::new(&area, n, options).unwrap();
+    assert!(matches!(empty.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    assert_eq!(empty, AreaIndex::new(&area, n, options).unwrap());
+}
+
+/// Small enough for Miri: an absorbed cursor drops the checkpoints it recorded, so another
+/// index cannot take them from it afterwards.
+#[test]
+fn an_absorbed_cursor_drops_its_checkpoints() {
+    let (mut image, area) = harness::seek_area();
+    let n = image.sector_count();
+    let options = IndexOptions::new().with_interval(4);
+    let mut index = AreaIndex::new(&area, n, options).unwrap();
+    let mut c = small_read(&mut image, &area, (0, 5), CursorOptions::new().with_index(&index));
+    index.absorb(&mut c).unwrap();
+    assert!(index.checkpoint_count() > 0 && !index.is_complete());
+    let mut other = AreaIndex::new(&area, n, options).unwrap();
+    let _ = other.absorb(&mut c);
+    assert_eq!(other.checkpoint_count(), 0);
+}
+
+/// Small enough for Miri: an index takes its image from a cursor only when it takes
+/// something from it. A cursor made without an index brings nothing: the index absorbing it
+/// stays of no image, and another image of the same key extends it.
+#[test]
+fn a_cursor_that_brings_nothing_does_not_bind_the_index() {
+    let (mut x, area) = harness::seek_area();
+    let (mut y, _) = harness::seek_area();
+    let n = x.sector_count();
+    let mut index = AreaIndex::new(&area, n, IndexOptions::new().with_interval(4)).unwrap();
+    let mut c = small_read(&mut x, &area, (0, 1), CursorOptions::new());
+    index.absorb(&mut c).unwrap();
+    assert_eq!(index.checkpoint_count(), 0);
+    index.extend(&mut y, 8).unwrap();
+    assert!(index.checkpoint_count() > 0);
+}
+
 /// Small enough for Miri: more saved confirmations than the saved maximum of hints would be
 /// dropped on loading, and the index would then save differently, so they are refused (#253).
 /// The same bytes with room for the confirmation load and save unchanged.

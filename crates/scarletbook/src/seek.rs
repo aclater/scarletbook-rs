@@ -2931,6 +2931,75 @@ mod tests {
         assert_eq!(digest(&[0; SECTOR_SIZE]), h);
         assert_ne!(digest(&[0; SECTOR_SIZE]), digest(&[1; SECTOR_SIZE]));
     }
+
+    /// Frames under assembly within the budget: a frame of another start sector gets a
+    /// buffer of its own, a new frame or the growth of the last one that would pass the
+    /// budget is not stored, and one that fits it exactly is.
+    #[test]
+    fn stored_frames_keep_within_the_budget() {
+        let mut s = Stored::default();
+        assert!(!s.add(0, 10, (1, FrameKind::Dst, 0), &[1; 8], 6), "a first frame past the budget");
+        assert!(s.add(0, 10, (1, FrameKind::Dst, 0), &[1; 4], 6));
+        assert!(!s.add(1, 10, (1, FrameKind::Dst, 0), &[1; 8], 6), "its growth past the budget");
+        assert!(s.add(1, 10, (1, FrameKind::Dst, 0), &[1; 6], 6), "its growth to the budget");
+        assert!(s.add(2, 20, (2, FrameKind::Dst, 0), &[2; 3], 9), "another frame");
+        assert_eq!((s.frames.len(), s.used), (2, 9));
+        assert_eq!(s.get(2).map(|(h, b)| (h.number, b.to_vec())), Some((2, vec![2; 3])));
+    }
+
+    /// At most `max_hints` confirmations are kept; past it, the lowest sector goes first.
+    #[test]
+    fn confirmations_are_capped_at_max_hints() {
+        let mut ix = index(&[], None);
+        (ix.fingerprint_checked, ix.max_hints) = (true, 2);
+        for lsn in [150, 160, 170] {
+            ix.keep_confirmation(lsn, 0, lsn);
+        }
+        assert_eq!(ix.confirmation_count(), 2);
+        assert_eq!(ix.confirmation(150, 0), None);
+        assert_eq!((ix.confirmation(160, 0), ix.confirmation(170, 0)), (Some(160), Some(170)));
+    }
+
+    /// A hint spacing or a maximum of 0 records no hints: a cursor gets no recorder.
+    #[test]
+    fn no_hint_recorder_without_spacing_or_room() {
+        let mut ix = index(&[], None);
+        assert!(ix.hint_recorder().is_some());
+        ix.hint_spacing = 0;
+        assert!(ix.hint_recorder().is_none());
+        (ix.hint_spacing, ix.max_hints) = (DEFAULT_HINT_SPACING, 0);
+        assert!(ix.hint_recorder().is_none());
+    }
+
+    /// Hints are thinned only past `max_hints`, then to three quarters of it.
+    #[test]
+    fn hints_thin_past_max_hints_to_three_quarters() {
+        let mut ix = index(&[], None);
+        ix.max_hints = 4;
+        ix.add_hints(vec![(110, 10), (120, 20), (130, 30), (140, 40)]);
+        assert_eq!(ix.hint_count(), 4);
+        ix.add_hints(vec![(150, 50)]);
+        assert_eq!(ix.hint_count(), 3);
+        let mut ix = index(&[], None);
+        ix.max_hints = 2;
+        ix.add_hints(vec![(110, 10), (120, 20), (130, 30)]);
+        assert_eq!(ix.hint_count(), 2);
+    }
+
+    /// Pruning drops the provisional checkpoints the exact ones reach, and keeps those past
+    /// the frontier.
+    #[test]
+    fn pruning_keeps_provisional_checkpoints_past_the_frontier() {
+        let mut ix = index(&[0, 3], None);
+        let p = Provisional { back: 0, digest: 0, seen: 0, under: None };
+        for lsn in [100, 110, 120, 130] {
+            ix.provisional.insert(lsn, p);
+        }
+        assert_eq!(ix.frontier(), 110);
+        ix.prune_provisional();
+        assert_eq!(ix.provisional.keys().copied().collect::<Vec<_>>(), [120, 130]);
+    }
+
     /// `queue_events` keeps the last [`MAX_EVENTS`], whether the events come in one batch
     /// longer than the cap or a few at a time onto a full queue.
     #[test]
