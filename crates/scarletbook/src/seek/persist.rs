@@ -383,7 +383,9 @@ impl AreaIndex {
             return Err(bad("seek index reserved field not 0"));
         }
         let end_malformed = input.u64()?;
-        let options = super::IndexOptions { interval, inline_budget, ..super::IndexOptions::new() };
+        // The inline budget is set at the end, within the caller's bound; until then the
+        // stored frames are checked against the saved one.
+        let options = super::IndexOptions { interval, ..super::IndexOptions::new() };
         let mut index = AreaIndex::new(area, image_sectors, options)?;
         let boundaries = index.boundaries();
         let complete = flags & 1 != 0;
