@@ -619,6 +619,11 @@ impl ProvisionalRecorder {
         Box::new(ProvisionalRecorder { interval: k, next, list: Vec::new() })
     }
 
+    /// The interval the boundaries are numbered by.
+    pub(crate) fn interval(&self) -> u64 {
+        self.interval
+    }
+
     #[inline]
     pub(crate) fn due(&self, lsn: u64) -> bool {
         lsn == self.next
@@ -1817,13 +1822,21 @@ impl AreaIndex {
     /// image](Self#one-index-per-image)). Damage checkpoints (see [Unreadable
     /// sectors](crate::seek#unreadable-sectors)) that do not continue the index's damage
     /// record, or whose malformed count is not that of the malformed sectors the record
-    /// would keep, are not taken (#458, #461), and the record stays as it is.
+    /// would keep, are not taken (#458, #461), and the record stays as it is. Of a
+    /// provisional cursor ([`SeekPolicy::Speculative`]) the index also takes its reading, to
+    /// check ([`AreaIndex::verify`]), and its seek hints and provisional checkpoints; a
+    /// cursor made without an index is taken by an index of its area of any interval, but
+    /// its provisional checkpoints, numbered by [`DEFAULT_INTERVAL`], only by an index of
+    /// that interval.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidArgument`], with the index unchanged:
     /// - if the cursor read another image than the one this index was built from in this
     ///   process (it then stops recording);
+    /// - if it holds a provisional reading, seek hints or provisional checkpoints and is of
+    ///   another area or image size, or was made from an index of another interval (#476):
+    ///   the cursor is then left as it was, for the index it belongs to;
     /// - if it was made from an index of another area, image size or interval, if its
     ///   checkpoints do not join this index's (it started past the frontier), or if they
     ///   differ from those held, do not continue them or count other malformed sectors
@@ -1831,7 +1844,7 @@ impl AreaIndex {
     ///   whose checkpoints are not of this image).
     pub fn absorb(&mut self, cursor: &mut impl crate::audio::SeekCursor) -> Result<(), Error> {
         let cursor = crate::audio::sealed::Sealed::area_cursor_mut(cursor);
-        match self.take_from(cursor) {
+        match self.check_provisional(cursor).and_then(|()| self.take_from(cursor)) {
             Ok(()) => {
                 Self::drain(cursor);
                 self.take_provisional(cursor);
@@ -1844,6 +1857,26 @@ impl AreaIndex {
                 Err(e)
             }
         }
+    }
+
+    /// Refuses, before anything is taken, a cursor holding a provisional reading, seek hints
+    /// or provisional checkpoints this index cannot take: one of another area or image size,
+    /// one made from an index of another interval, or one that read another image (#476).
+    /// [`AreaIndex::take_from`] checks these only for a cursor that records checkpoints. A
+    /// cursor made without an index is taken by an index of its area of any interval; its
+    /// provisional checkpoints only by one of [`DEFAULT_INTERVAL`] (see
+    /// [`AreaIndex::take_provisional`]).
+    fn check_provisional(&self, cursor: &AreaCursor) -> Result<(), Error> {
+        if !cursor.has_provisional() {
+            return Ok(());
+        }
+        if cursor.key() != self.key || cursor.index_interval().is_some_and(|k| k != self.interval) {
+            return Err(Error::InvalidArgument("cursor of another area, image size or seek interval"));
+        }
+        if self.of_another_image(cursor) {
+            return Err(Error::InvalidArgument("cursor of another image than the seek index's"));
+        }
+        Ok(())
     }
 
     /// Whether `cursor` read another image than the one this index is of.
@@ -2060,8 +2093,11 @@ impl AreaIndex {
         self.add_hints(cursor.take_hints());
         let frontier = self.frontier();
         let most = self.boundaries();
+        // Only boundaries of this index's interval (a cursor made without an index numbers
+        // them by the default one).
+        let numbered = cursor.provisional_interval() == Some(u64::from(self.interval));
         for (lsn, p) in cursor.take_provisional_checkpoints() {
-            if lsn > frontier && self.provisional.len() < most {
+            if numbered && lsn > frontier && self.provisional.len() < most {
                 self.provisional.insert(lsn, p);
             }
         }

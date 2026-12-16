@@ -16,8 +16,8 @@ use common::hostile::{S, overrun_sector};
 use common::{PFrame, Spec, TrackSpec, pack};
 use proptest::prelude::*;
 use scarletbook::{
-    AreaIndex, CursorOptions, Disc, FrameContent, FrameSpan, IndexOptions, ResumedFrom, SeekPolicy, Slot,
-    Speculation, SpeculativeOptions, TrackCursor, TrackFrame,
+    AreaIndex, CursorOptions, Disc, Error, FrameContent, FrameSpan, IndexOptions, ResumedFrom, SeekPolicy,
+    Slot, Speculation, SpeculativeOptions, TrackCursor, TrackFrame,
 };
 
 fn config() -> ProptestConfig {
@@ -434,4 +434,150 @@ fn decreasing_frame_numbers_are_suspect() {
     // Read exactly instead where the search saw them decrease.
     let exact = suspects[2].iter().filter(|m| !m.0).count();
     assert!(exact > 0 && suspects[2].iter().all(|m| m.1.is_none()), "{:?}", suspects[2]);
+}
+
+/// A provisional cursor of frames 800..820, read to the end, made from `index` if given.
+fn provisional_cursor<R: std::io::Read + std::io::Seek>(
+    disc: &mut Disc<R>,
+    index: Option<&AreaIndex>,
+) -> TrackCursor {
+    let area = disc.toc().areas[0].clone();
+    let with = CursorOptions::new().with_policy(SeekPolicy::Speculative(options()));
+    let with = index.map_or(with, |i| with.with_index(i));
+    let c = TrackCursor::open_range(&area, 800, 820, disc.toc().sectors, with).unwrap();
+    let (_, c) = read(disc, c);
+    assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+    c
+}
+
+/// A provisional cursor's reading and seek hints are taken only by an index of its area and
+/// image size, and, for a cursor made from an index, of that index's interval (#476): any
+/// other refuses it, unchanged, and leaves the cursor as it was, so that its own index takes
+/// and settles the reading. A cursor made without an index is taken as before.
+#[test]
+#[cfg_attr(miri, ignore = "reads thousands of sectors")]
+fn absorb_refuses_a_provisional_cursor_of_another_index() {
+    let img = image(&frames(1000), 1000, Vec::new());
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let n = disc.toc().sectors;
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let fresh = || AreaIndex::new(&area, n, IndexOptions::new()).unwrap();
+    let made_from = fresh();
+    // Each target, and whether it takes a cursor made without an index, and one made with.
+    let rows = [
+        ("same area, same interval", fresh(), [true, true]),
+        (
+            "same area, interval 7",
+            AreaIndex::new(&area, n, IndexOptions::new().with_interval(7)).unwrap(),
+            [true, false],
+        ),
+        ("another area", AreaIndex::new(&other, n, IndexOptions::new()).unwrap(), [false, false]),
+        ("another image size", AreaIndex::new(&area, n + 1, IndexOptions::new()).unwrap(), [false, false]),
+    ];
+    for (name, target, takes) in rows {
+        for (with_index, takes) in [(false, takes[0]), (true, takes[1])] {
+            let mut target = target.clone();
+            let mut c = provisional_cursor(&mut disc, with_index.then_some(&made_from));
+            let r = target.absorb(&mut c);
+            let at = format!("{name}, made with an index: {with_index}");
+            if takes {
+                assert!(r.is_ok(), "{at}: {r:?}");
+                assert_eq!(target.pending_claim_count(), 1, "{at}");
+                // Only a cursor made from an index records seek hints.
+                assert_eq!(target.hint_count() > 0, with_index, "{at}");
+                continue;
+            }
+            assert!(matches!(r, Err(Error::InvalidArgument(_))), "{at}: {r:?}");
+            assert_eq!((target.pending_claim_count(), target.hint_count()), (0, 0), "{at}");
+            // The wrong index settles nothing.
+            let _ = target.verify(disc.image_mut());
+            assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{at}");
+            // The cursor is as it was: its own index takes the reading and settles it.
+            let mut own = fresh();
+            own.absorb(&mut c).unwrap();
+            assert_eq!(own.pending_claim_count(), 1, "{at}");
+            assert_eq!(own.hint_count() > 0, with_index, "{at}");
+            while !own.extend(disc.image_mut(), 1 << 20).unwrap() {}
+            assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{at}: {:?}", c.speculation());
+        }
+    }
+}
+
+/// A provisional cursor that read another image than an index's is refused with the
+/// documented error (#476), every time it is absorbed, and the index takes nothing.
+#[test]
+#[cfg_attr(miri, ignore = "reads thousands of sectors")]
+fn absorb_refuses_a_provisional_cursor_of_another_image() {
+    let img = image(&frames(1000), 1000, Vec::new());
+    let mut disc = Disc::open(Cursor::new(img.clone())).unwrap();
+    let mut another = Disc::open(Cursor::new(img)).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let mut index = AreaIndex::new(&area, disc.toc().sectors, IndexOptions::new()).unwrap();
+    // The index is of `disc`'s image from now on.
+    index.extend(disc.image_mut(), 64).unwrap();
+    for made_from in [None, Some(index.clone())] {
+        let mut c = provisional_cursor(&mut another, made_from.as_ref());
+        let before = (index.pending_claim_count(), index.hint_count());
+        // Refused once, which stops its recording, and again after that.
+        for _ in 0..2 {
+            assert!(matches!(index.absorb(&mut c), Err(Error::InvalidArgument(_))));
+            assert_eq!((index.pending_claim_count(), index.hint_count()), before);
+        }
+        let mut own = AreaIndex::new(&area, another.toc().sectors, IndexOptions::new()).unwrap();
+        own.absorb(&mut c).unwrap();
+        assert_eq!(own.pending_claim_count(), 1);
+        assert_eq!(own.hint_count() > 0, made_from.is_some());
+    }
+}
+
+/// The disc's own index takes and settles provisional readings as before (#476): those of
+/// its cursors, and that of a cursor made from a caller's index of another interval, read
+/// through the disc.
+#[test]
+#[cfg_attr(miri, ignore = "reads thousands of sectors")]
+fn the_discs_index_settles_provisional_readings() {
+    let img = image(&frames(1000), 1000, Vec::new());
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    let area = disc.toc().areas[0].clone();
+    disc.enable_seek_index(Slot::TwoChannel, IndexOptions::new().with_interval(7)).unwrap();
+    disc.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options())).unwrap();
+    let c = disc.frames_cursor(Slot::TwoChannel, FrameSpan::Range(800, 820), CursorOptions::new()).unwrap();
+    let (_, own) = read(&mut disc, c);
+    assert!(matches!(own.speculation(), Speculation::Pending { .. }), "{:?}", own.speculation());
+    let caller = AreaIndex::new(&area, disc.toc().sectors, IndexOptions::new()).unwrap();
+    let foreign = provisional_cursor(&mut disc, Some(&caller));
+    assert_eq!(disc.seek_index(Slot::TwoChannel).unwrap().pending_claim_count(), 2);
+    while !disc.extend_seek_index(Slot::TwoChannel, 1 << 20).unwrap() {}
+    assert!(matches!(own.speculation(), Speculation::Confirmed { .. }), "{:?}", own.speculation());
+    assert!(matches!(foreign.speculation(), Speculation::Confirmed { .. }), "{:?}", foreign.speculation());
+}
+
+/// The refusal of #476 on an area small enough for Miri: an index of another area refuses a
+/// provisional reading made without an index, taking nothing, and the index of its area then
+/// takes it and settles it.
+#[test]
+fn a_small_provisional_reading_is_refused_by_another_area() {
+    // Frames of 2500 bytes: the provisional search needs an area of more than a few sectors.
+    let n = 40;
+    let fs: Vec<PFrame> =
+        (0..n).map(|k| PFrame { number: k, dst: true, data: vec![k as u8 ^ 0x33; 2500] }).collect();
+    let mut disc = Disc::open(Cursor::new(image(&fs, n, Vec::new()))).unwrap();
+    let area = disc.toc().areas[0].clone();
+    let sectors = disc.toc().sectors;
+    let with = CursorOptions::new().with_policy(SeekPolicy::Speculative(options().with_min_gap_sectors(16)));
+    let c = TrackCursor::open_range(&area, 36, 40, sectors, with).unwrap();
+    let (_, mut c) = read(&mut disc, c);
+    assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let mut wrong = AreaIndex::new(&other, sectors, IndexOptions::new()).unwrap();
+    assert!(matches!(wrong.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    assert_eq!((wrong.pending_claim_count(), wrong.hint_count()), (0, 0));
+    let mut own = AreaIndex::new(&area, sectors, IndexOptions::new()).unwrap();
+    own.absorb(&mut c).unwrap();
+    assert_eq!(own.pending_claim_count(), 1);
+    while !own.extend(disc.image_mut(), 64).unwrap() {}
+    assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
 }

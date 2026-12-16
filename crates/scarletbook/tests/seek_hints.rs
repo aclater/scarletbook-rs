@@ -17,8 +17,8 @@ use common::hostile::S;
 use common::{AREA_TOC_LSN, AUDIO_LSN, PFrame, Spec, TrackSpec, pack};
 use scarletbook::seek::DEFAULT_INLINE_BUDGET;
 use scarletbook::{
-    AreaIndex, CursorOptions, Disc, FrameSpan, IndexOptions, ResumedFrom, SeekPolicy, Slot, Speculation,
-    SpeculativeOptions, TrackFrame,
+    AreaIndex, CursorOptions, Disc, Error, FrameSpan, IndexOptions, ResumedFrom, SeekPolicy, Slot,
+    Speculation, SpeculativeOptions, TrackFrame,
 };
 
 /// A reader that counts the bytes read through it and its read calls.
@@ -521,4 +521,31 @@ fn speculative_equals_exact_from_every_frame_with_track_starts() {
             assert_eq!(got, read(&mut plain, (first, end)).0, "dst {dst}, shift {shift}: [{first}, {end})");
         }
     }
+}
+
+/// A provisional reading of one area, made without an index, is not taken by the index of
+/// another area or image size (#476, #477): the cursor is left as it was, and its own area's
+/// index then takes it and settles it.
+#[test]
+#[cfg_attr(miri, ignore = "reads thousands of sectors")]
+fn a_provisional_reading_of_another_area_is_not_absorbed() {
+    let (mut disc, _, _) = open(image(0, 4));
+    let area = disc.toc().areas[0].clone();
+    let n = disc.toc().sectors;
+    speculative(&mut disc);
+    let (_, mut c) = read(&mut disc, RANGES[1]);
+    assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let mut wrong = AreaIndex::new(&other, n, IndexOptions::new()).unwrap();
+    assert!(matches!(wrong.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    assert_eq!(wrong.pending_claim_count(), 0, "taken by the index of another area");
+    let mut sized = AreaIndex::new(&area, n + 1, IndexOptions::new()).unwrap();
+    assert!(matches!(sized.absorb(&mut c), Err(Error::InvalidArgument(_))));
+    assert_eq!(sized.pending_claim_count(), 0, "taken by the index of another image size");
+    let mut own = AreaIndex::new(&area, n, IndexOptions::new()).unwrap();
+    own.absorb(&mut c).unwrap();
+    assert_eq!(own.pending_claim_count(), 1);
+    while !own.extend(disc.image_mut(), 1 << 20).unwrap() {}
+    assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
 }

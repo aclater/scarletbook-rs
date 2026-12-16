@@ -643,6 +643,62 @@ fn caller_kept_index_checks_readings() {
     free(disc);
 }
 
+/// `sb_track_audio_absorb` and `sb_raw_frames_absorb` refuse a provisional reading for
+/// an index of another area or interval with `SB_STATUS_INVALID_ARGUMENT`, taking nothing
+/// (#476): the handle is left as it was, and its own index then takes the reading and
+/// settles it.
+#[test]
+#[cfg_attr(miri, ignore = "reads a corpus image")]
+fn absorb_refuses_a_reading_of_another_area_or_interval() {
+    let bytes = image("dst-features-2ch-6ch");
+    let disc = open(&bytes);
+    let p = playtime(disc, 0);
+    assert_eq!(policy(disc, 0, SB_SEEK_POLICY_SPECULATIVE, 0), SbStatus::Ok);
+    let index = index_new(disc, 0, 4).unwrap();
+    let other_area = index_new(disc, 1, 4).unwrap();
+    let other_interval = index_new(disc, 0, 7).unwrap();
+    let a = open_indexed(disc, 0, (p / 2, p / 2 + 2), index).unwrap();
+    read_all(a, disc);
+    let s = speculation(a);
+    assert_eq!(s.state, SB_SPECULATION_PENDING, "{s:?}");
+    let mut raw: *mut SbRawFrames = ptr::dangling_mut();
+    // SAFETY: live handles and a valid out-pointer.
+    let opened = unsafe { sb_raw_frames_open_indexed(disc, 0, p / 3, p / 3 + 2, index, &mut raw) };
+    assert_eq!(opened, SbStatus::Ok);
+    let mut buf = vec![0u8; SB_MAX_FRAME_BYTES];
+    let mut fi = SbRawFrameInfo::default();
+    // SAFETY: live handles, a buffer valid for its length and a valid out-pointer.
+    while unsafe { sb_raw_frames_read(raw, disc, buf.as_mut_ptr(), buf.len(), &mut fi) } == SbStatus::Ok {}
+    for wrong in [other_area, other_interval] {
+        assert_eq!(absorb(a, wrong), SbStatus::InvalidArgument);
+        // SAFETY: live handles.
+        assert_eq!(unsafe { sb_raw_frames_absorb(raw, wrong) }, SbStatus::InvalidArgument);
+    }
+    let mut e = SbSpeculation::default();
+    for wrong in [other_area, other_interval] {
+        // SAFETY: a live handle and a valid out-pointer.
+        assert_eq!(unsafe { sb_seek_index_event_next(wrong, &mut e) }, SbStatus::End);
+    }
+    assert_eq!(absorb(a, index), SbStatus::Ok);
+    // SAFETY: live handles.
+    assert_eq!(unsafe { sb_raw_frames_absorb(raw, index) }, SbStatus::Ok);
+    while !extend(disc, index, 1 << 20).unwrap() {}
+    let mut states = Vec::new();
+    // SAFETY: a live handle and a valid out-pointer.
+    while unsafe { sb_seek_index_event_next(index, &mut e) } == SbStatus::Ok {
+        states.push(e.state);
+    }
+    assert_eq!(states, [SB_SPECULATION_CONFIRMED; 2], "both readings taken and settled");
+    assert_eq!(speculation(a).state, SB_SPECULATION_CONFIRMED);
+    // SAFETY: a live handle, freed once.
+    unsafe { sb_raw_frames_free(raw) };
+    audio_free(a);
+    for i in [index, other_area, other_interval] {
+        index_free(i);
+    }
+    free(disc);
+}
+
 /// A verdict on an index given to `sb_disc_seek_index_set` before its queue was drained is
 /// returned once, by `sb_seek_index_event_next` on that index, and not by the disc (#326):
 /// the disc keeps a copy without it. Under Miri, on forty one-sector frames.
