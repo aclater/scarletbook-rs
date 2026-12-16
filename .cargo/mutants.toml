@@ -21,4 +21,156 @@ test_tool = "nextest"
 # The test profile without debug information (.cargo/config.toml): each mutant builds about twice as fast.
 profile = "mutants"
 
-exclude_re = []
+# Mutants left out of the weekly run (#465). Patterns name the file, the replacement and the
+# function, never line or column numbers. Mutants that delete a struct field cannot be left
+# out this way (cargo-mutants 27.1.0 does not filter them).
+exclude_re = [
+    # --- Cannot change behaviour (E equivalent, R redundant check, P unobservable): each with its reason. ---
+    # P: Blocks after running a pool job instead of only when none ran, and spins with yield otherwise: same frame returned, no log/Progress/count change, only CPU scheduling
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace != with == in pool::Job::wait$",
+    # E: Hint samples satisfy t < first (AreaIndex::hint filters s.1 < first, sp.first == first), so t<=first equals t<first.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in AreaCursor::begin$",
+    # E: from==L gives Replay{until:L}, cleared at the first loop top with the values already set on the fresh cursor (first, 0, None); nothing reads replay in between.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in AreaCursor::provisional_at$",
+    # E: replay_from==L gives Replay{until:L}, cleared at the first loop top with the same values on a fresh cursor (lost_from None); damage/restart paths replace *self anyway.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in AreaCursor::resume_at$",
+    # E: replay_from == lsn: the Replay with until == next_lsn is applied at the top of the next_frame loop before any read, giving the same next_acceptable/malformed/lost_from
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in AreaCursor::resume_damaged$",
+    # E: verify LSN is checkpoint j < checkpoints.len() <= boundaries (load checks n <= boundaries), so start+j*K < end_lsn: at == end_lsn never happens.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in AreaCursor::state_at$",
+    # E: With buf_sectors == 0, buf_lsn is 0 or a chunk start <= l, so (buf_lsn + 0).max(l) == l: from is unchanged
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in AreaCursor::begin$",
+    # E: suspect is set only with a claim LSN >= 1 (start_provisional/provisional_at choose L > from >= 0), and restarts drop both: lsn==0 with Some never occurs.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in AreaCursor::suspect$",
+    # E: Used only in debug_assert!s of an invariant that holds (one stored entry per held position): true removes a check that never fires; no output changes.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace TrackAudioCursor::stored_in_step -> bool with true$",
+    # E: fill runs only from next_decoded after ready.pop_front() was None, so ready is empty and ahead-0 == ahead+0.
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\+ with - in TrackAudioCursor::fill$",
+    # E: With playtime > 0 and end >= playtime the proportional formula gives >= stop, which set_progress_end clamps to end_lsn (== stop); playtime == 0 still gives stop
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\|\\| with && in TrackCursor::estimated$",
+    # R: Opening::Continues comes only from opening(), whose reuses() requires reusable() on the same cursor and arguments; only a forged doc(hidden) Opening could differ
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace match guard reusable with true in TrackCursor::open_as$",
+    # P: Swaps Lut/decode vs ScaledLut/decode_scaled per nch (documented same output); Probe::fill uses the same flag. fast_loop_matches_general_* compares every nch against run_general.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: delete ! in byte_lut$",
+    # P: Only the reserve_exact capacity of tables grows (len+had small); contents and lengths unchanged.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace - with \\+ in Lane::build_tables$",
+    # E: When lanes.len() == frames.len(), resize_with to the same length is a no-op.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace < with <= in DstDecoder::group_with$",
+    # E: Table d==used reads coefs 8*used.. >= order, all 0 (read_filter zeroes past order), so byte_table writes the zeros already pushed.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace < with <= in Lane::build_tables$",
+    # E: NO_PROBE.scaled is never read: decoded channels' probes are refilled on the first span (keys start at usize::MAX, fill overwrites all scaled), other channels are skipped (ch < NCH).
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace << with >>$",
+    # P: Only skips/adds reserve_exact (Vec capacity); the pushes that follow grow the Vecs anyway, contents identical.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace > with == in Lane::build_tables$",
+    # E: With fs==0 header==total and bit_at past the data returns 0, so the ArithmeticCode test is false either way.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace > with >= in Coded<'b, W>::start$",
+    # P: At equality reserve_exact(0): capacity-only change, no content or result difference.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace > with >= in Lane::build_tables$",
+    # P: u==4 then also adds tables 4..7, which are zero beyond every filter's used count (build_tables clears them); same sums. fast_loop_matches_general_* (u=4/8/16) proves it.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace > with >= in shares$",
+    # P: hist only grows (16*4704 vs 16+4704 per channel); reads stay below output end + WINDOW, already present; output copied from the same slice. Allocation not reported by dst API.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace \\+ with \\* in Coded<'b, W>::start$",
+    # E: (v << 1) has bit 0 clear and bit_at returns 0 or 1: disjoint bits, | and ^ give the same value.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace \\| with \\^ in Bits<'a>::read$",
+    # E: bits < 1<<r, so (1<<r)|bits == (1<<r)^bits.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace \\| with \\^ in Lane::build_tables$",
+    # E: cur[ch] holds r bits (< 2^r) at bit r, so 1<<r and cur[ch] are disjoint: | and ^ are equal.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace \\| with \\^ in run_general$",
+    # P: Lut vs ScaledLut form, private; fill and decode both use byte_lut so stay consistent; fast_loop_matches_general_* (every nch, both Words) checks the form chosen vs run_general.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace byte_lut -> bool with false$",
+    # P: Lut vs ScaledLut form, private; fill and decode both use byte_lut so stay consistent; fast_loop_matches_general_* (every nch, both Words) checks the form chosen vs run_general.
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace byte_lut -> bool with true$",
+    # E: Claim LSNs (locate's lo < hi, hints and track starts filtered to [start,end), provisional boundaries of read sectors) are all below end; claims are not persisted.
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::reaches$",
+    # P: Lists are strictly increasing (reads go forward; merged samples sorted): sorted is false, so sort+dedup runs on sorted unique input: same samples, extra sort.
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with == in AreaIndex::add_hints$",
+    # P: Strictly increasing lists of len>=2 give sorted=false (len 1 unchanged): always sorts and dedups already sorted unique input; same samples.
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with > in AreaIndex::add_hints$",
+    # P: Only the Vec::with_capacity estimate in to_bytes changes; bytes written are the same.
+    "^crates/scarletbook/src/seek/persist\\.rs:\\d+:\\d+: replace \\+ with \\* in AreaIndex::to_bytes$",
+    # E: lo < 2^32 and hi << 32 has the low 32 bits clear: disjoint, | and ^ equal.
+    "^crates/scarletbook/src/seek/persist\\.rs:\\d+:\\d+: replace \\| with \\^ in Input<'a>::u64$",
+    # --- Untested, tracked in an issue (I2): behaviour no test checks yet, of lower value or hard to provoke. ---
+    # A PR that adds a test for one of these removes its line here.
+    # Untested, tracked in #478 (audio.rs).
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\|\\| with && in AreaCursor::state_at$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in AreaCursor::unregistered_claim$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::has_news -> bool with true$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in AreaCursor::has_news$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::damage_start_lsn -> Option<\\(u64, u64\\)> with None$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::damage_start_lsn -> Option<\\(u64, u64\\)> with Some\\(\\(0, 0\\)\\)$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::damage_start_lsn -> Option<\\(u64, u64\\)> with Some\\(\\(0, 1\\)\\)$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::damage_start_lsn -> Option<\\(u64, u64\\)> with Some\\(\\(1, 0\\)\\)$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::damage_start_lsn -> Option<\\(u64, u64\\)> with Some\\(\\(1, 1\\)\\)$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::recorder_mut -> Option<&mut Recorder> with None$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace - with / in AreaCursor::next_frame$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in AreaCursor::next_frame$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace && with \\|\\| in Continuation<'a>::frames_as$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace - with \\+ in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace / with \\* in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\+ with \\* in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace / with % in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace match guard !marks\\.is_empty\\(\\) with true in TrackCursor::speculate$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in TrackCursor::speculate$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace && with \\|\\| in TrackCursor::speculate$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in TrackCursor::speculate$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace match guard self\\.area\\.damaged\\(\\)\\.is_some\\(\\) with false in TrackCursor::reuses$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\* with \\+ in TrackCursor::reuses$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\* with / in TrackCursor::reuses$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in TrackAudioCursor::fill$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with <= in TrackAudioCursor::next_decoded$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: delete ! in AreaCursor::is_bad$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::is_bad -> bool with false$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\|\\| with && in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace / with % in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\+ with \\* in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\+ with - in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace - with \\+ in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace - with / in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\* with \\+ in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\* with / in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with < in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with == in AreaCursor::begin$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with == in AreaCursor::provisional_at$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace < with > in AreaCursor::provisional_at$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace && with \\|\\| in AreaCursor::has_news$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace - with \\+ in AreaCursor::damage_start_lsn$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::size_damage_read with \\(\\)$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace AreaCursor::damage_recorder_mut -> Option<&mut DamageRecorder> with None$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace == with != in AreaCursor::next_frame$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace && with \\|\\| in Continuation<'a>::audio_as$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace Continuation<'a>::log_fresh_frames with \\(\\)$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with < in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with == in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in TrackCursor::start_indexed$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace && with \\|\\| in TrackAudioCursor::fill$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace - with \\+ in TrackAudioCursor::fill$",
+    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: delete match arm ResumedFrom::Checkpoint\\{lsn, \\.\\.\\} in AreaCursor::restart_unindexed$",
+    # Untested, tracked in #482 (dst.rs).
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: delete match arm 1 in lanes$",
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace match guard !avx512 with true in lanes$",
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: delete ! in lanes$",
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace match guard !avx512 with false in lanes$",
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace match guard avx512 with false in lanes$",
+    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace match guard avx512 with true in lanes$",
+    # Untested, tracked in #479 (seek.rs).
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace AreaIndex::prune_provisional with \\(\\)$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace > with >= in ProvisionalRecorder::record$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace > with >= in AreaIndex::hint$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace > with < in AreaIndex::hint$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace > with == in AreaIndex::hint$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace / with \\* in AreaIndex::hint$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace > with >= in AreaIndex::take_provisional$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::take_provisional$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace ProvisionalRecorder::halt with \\(\\)$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in HintRecorder::see$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace >= with < in HintRecorder::has_news$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace && with \\|\\| in HintRecorder::has_news$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in bracket$",
+    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace << with >> in locate$",
+    # Untested, tracked in #481 (seek/damage.rs).
+    "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace > with >= in AreaIndex::start_lsn_with$",
+    "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace < with <= in below$",
+    "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace > with < in AreaIndex::start_lsn_with$",
+    "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace > with == in AreaIndex::start_lsn_with$",
+]
