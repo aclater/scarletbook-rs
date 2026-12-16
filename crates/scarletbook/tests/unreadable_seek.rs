@@ -1080,7 +1080,7 @@ fn damage_of_another_interval_is_not_taken() {
     };
     let mut two = AreaIndex::new(&area, n, options.with_interval(2)).unwrap();
     let before = two.to_bytes();
-    let _ = two.absorb(&mut past_the_mark(&mut disc));
+    assert!(matches!(two.absorb(&mut past_the_mark(&mut disc)), Err(scarletbook::Error::InvalidArgument(_))));
     assert_eq!(two.to_bytes(), before);
     let mut own = four.clone();
     assert_eq!(own.to_bytes()[14] & 4, 0);
