@@ -1835,16 +1835,23 @@ impl AreaIndex {
     /// - if the cursor read another image than the one this index was built from in this
     ///   process (it then stops recording);
     /// - if it holds a provisional reading, seek hints or provisional checkpoints and is of
-    ///   another area or image size, or was made from an index of another interval (#476):
-    ///   the cursor is then left as it was, for the index it belongs to;
+    ///   another area or image size, or was made from an index of another interval (#476),
+    ///   or holds damage checkpoints of another area, image size or interval (#496): the
+    ///   cursor is then left as it was, for the index it belongs to;
     /// - if it was made from an index of another area, image size or interval, if its
     ///   checkpoints do not join this index's (it started past the frontier), or if they
     ///   differ from those held, do not continue them or count other malformed sectors
     ///   than the index would keep (another image with the same key, or a loaded index
     ///   whose checkpoints are not of this image).
+    ///
+    /// A cursor with nothing to take (no checkpoints, no damage checkpoints and nothing
+    /// provisional, such as one made from a complete index that met no unreadable sector)
+    /// returns `Ok(())` whatever its area or interval: the index is unchanged, and the cursor
+    /// loses nothing.
     pub fn absorb(&mut self, cursor: &mut impl crate::audio::SeekCursor) -> Result<(), Error> {
         let cursor = crate::audio::sealed::Sealed::area_cursor_mut(cursor);
-        match self.check_provisional(cursor).and_then(|()| self.take_from(cursor)) {
+        let checked = self.check_provisional(cursor).and_then(|()| self.check_damage(cursor));
+        match checked.and_then(|()| self.take_from(cursor)) {
             Ok(()) => {
                 Self::drain(cursor);
                 self.take_provisional(cursor);
@@ -1877,6 +1884,19 @@ impl AreaIndex {
             return Err(Error::InvalidArgument("cursor of another image than the seek index's"));
         }
         Ok(())
+    }
+
+    /// Refuses, before anything is taken, a cursor with damage checkpoints of another area,
+    /// image size or interval (#496): [`AreaIndex::take_from`] would take none of them, and
+    /// draining the cursor would then lose them for the index it belongs to. Its image is
+    /// checked by `take_from`, before anything is taken.
+    fn check_damage(&self, cursor: &AreaCursor) -> Result<(), Error> {
+        match cursor.damage_recorder().filter(|d| d.has_news()) {
+            Some(d) if !self.damage_fits(d) => {
+                Err(Error::InvalidArgument("cursor of another area, image size or seek interval"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether `cursor` read another image than the one this index is of.
@@ -2629,6 +2649,53 @@ mod tests {
         ix.malformed = Vec::with_capacity(1000);
         let added = ix.malformed.capacity() * std::mem::size_of::<u32>();
         assert_eq!(ix.memory(), before + added);
+    }
+
+    /// `memory` sums every list's capacity at its element size (#465): the checkpoints,
+    /// stored frames, seek hints, saved confirmations and the damage record each add
+    /// exactly theirs, with the others' held too.
+    #[test]
+    fn memory_counts_every_list() {
+        use std::mem::size_of;
+        let mut ix = index(&[], None);
+        let mut total = ix.memory();
+        let mut grow = |ix: &mut AreaIndex, f: &dyn Fn(&mut AreaIndex) -> usize| {
+            total += f(ix);
+            assert_eq!(ix.memory(), total);
+        };
+        grow(&mut ix, &|ix| {
+            ix.checkpoints = Vec::with_capacity(1000);
+            ix.checkpoints.capacity() * size_of::<Checkpoint>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.stored.held = Vec::with_capacity(100);
+            ix.stored.held.capacity() * size_of::<Held>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.stored.frames = vec![Frame { start: 0, bytes: Vec::with_capacity(30) }];
+            ix.stored.frames.reserve_exact(6);
+            ix.stored.frames.capacity() * size_of::<Frame>() + 30
+        });
+        grow(&mut ix, &|ix| {
+            ix.samples = Vec::with_capacity(1000);
+            ix.samples.capacity() * size_of::<(u32, u32)>()
+        });
+        grow(&mut ix, &|ix| {
+            ix.confirmed = Vec::with_capacity(1000);
+            ix.confirmed.capacity() * size_of::<(u32, u32, u64)>()
+        });
+        grow(&mut ix, &|ix| {
+            let damage = damage::Damage {
+                runs: Vec::with_capacity(3),
+                checkpoints: Vec::with_capacity(2),
+                malformed: Vec::with_capacity(5),
+            };
+            let added = damage.runs.capacity() * size_of::<(u64, u64)>()
+                + damage.checkpoints.capacity() * size_of::<damage::DamageCheckpoint>()
+                + damage.malformed.capacity() * size_of::<u32>();
+            ix.damage = std::sync::Arc::new(damage);
+            added
+        });
     }
 
     #[test]
