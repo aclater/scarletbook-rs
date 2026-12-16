@@ -259,16 +259,18 @@ fn other_toc_at(toc_lsn: u32, toc_sectors: u16) -> Disc<Cursor<Vec<u8>>> {
 
 /// The other area's TOC copy makes a layout suspect only where its sectors overlap this
 /// area's audio sectors: one well before them, whose LSN times its length would reach past
-/// their start, does not.
+/// their start, does not, nor does one ending in the sector just before them.
 #[test]
 fn another_areas_toc_before_the_audio_is_not_suspect() {
-    for (toc_lsn, suspect) in [(100, None), (common::AUDIO_LSN as u32 - 5, Some(Suspect::AreaLayout))] {
-        let mut disc = other_toc_at(toc_lsn, 6);
+    let audio = common::AUDIO_LSN as u32;
+    let cases = [(100, 6, None), (audio - 5, 5, None), (audio - 5, 6, Some(Suspect::AreaLayout))];
+    for (toc_lsn, toc_sectors, suspect) in cases {
+        let mut disc = other_toc_at(toc_lsn, toc_sectors);
         let c = disc.frames_cursor(SLOT, FrameSpan::Range(40, 45), CursorOptions::new()).unwrap();
         let (got, c) = read(&mut disc, c);
         assert_eq!(got.len(), 5);
         assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
-        assert_eq!(c.suspect(), suspect, "other area's TOC at {toc_lsn}");
+        assert_eq!(c.suspect(), suspect, "other area's TOC at {toc_lsn}, {toc_sectors} sectors");
     }
 }
 

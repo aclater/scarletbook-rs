@@ -642,6 +642,22 @@ fn caller_readings(
         .collect()
 }
 
+/// `AreaIndex::verify` returns the number of readings it settles: a complete index that
+/// merged a pending reading settles it, once.
+#[test]
+fn verify_counts_the_readings_settled() {
+    let (_, mut disc) = small_disc();
+    let mut index = caller_index(&disc);
+    let readings = caller_readings(&mut disc, &mut index, 1);
+    let mut full = caller_index(&disc);
+    while !full.extend(disc.image_mut(), u64::MAX).unwrap() {}
+    full.merge(&index).unwrap();
+    assert_eq!(full.pending_claim_count(), 1);
+    assert_eq!(full.verify(disc.image_mut()).unwrap(), 1);
+    assert!(matches!(readings[0].speculation(), Speculation::Confirmed { .. }));
+    assert_eq!(full.verify(disc.image_mut()).unwrap(), 0);
+}
+
 /// An empty caller-kept index that merges with `disc`'s.
 fn caller_index(disc: &Disc<Cursor<Vec<u8>>>) -> AreaIndex {
     let area = disc.toc().area(Slot::TwoChannel).unwrap();
