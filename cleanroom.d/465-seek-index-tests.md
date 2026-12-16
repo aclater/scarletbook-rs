@@ -1,1 +1,0 @@
-| 2026-12-16 | More tests for surviving mutants in the seek index (#465) | test code only, in this crate's unit tests and `tests/seek_verify.rs`; the library is unchanged. Specification 4 (4.2 item 8, 4.3.2) of sacd-spec consulted for the expected behaviour. No new sources consulted. |
