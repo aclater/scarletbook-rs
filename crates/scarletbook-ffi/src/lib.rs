@@ -4972,12 +4972,15 @@ pub unsafe extern "C" fn sb_raw_frames_open_next_indexed(
 }
 
 /// Takes into `index` the checkpoints a track audio handle recorded past the index's
-/// frontier (one opened with an index; others recorded none, and this does nothing). Call
-/// it whenever convenient, for example before freeing the handle; the handle then drops
-/// what it recorded. Fails with `SB_STATUS_INVALID_ARGUMENT`, `index` unchanged, if the
-/// handle read another image than the one the index was built from in this process (see
-/// `SbSeekIndex`; the handle then stops recording), or its checkpoints are of another
-/// area, image size or interval, or do not join the index.
+/// frontier (one opened with an index; others recorded none), and a provisional handle's
+/// reading, to check (see `sb_seek_index_verify`). Call it whenever convenient, for
+/// example before freeing the handle; the handle then drops what it recorded. Fails with
+/// `SB_STATUS_INVALID_ARGUMENT`, `index` unchanged, if the handle read another image than
+/// the one the index was built from in this process (see `SbSeekIndex`; the handle then
+/// stops recording), or its checkpoints are of another area, image size or interval, or
+/// do not join the index, or it holds a provisional reading and is of another area or
+/// image size, or was opened with an index of another interval (#476; the handle is then
+/// left as it was, for its own index).
 ///
 /// # Safety
 ///

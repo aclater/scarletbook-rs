@@ -801,3 +801,21 @@ fn unreadable_sectors_lose_the_frames_they_hold() {
 fn all_but(lost: &[u32]) -> Vec<Delivered> {
     (0..5).filter(|n| !lost.contains(n)).map(|n| (n, 3000, None)).collect()
 }
+
+/// Small enough for Miri (#465): frame numbers come from a frame record's minutes, seconds
+/// and frames (specification 4, 4.4.3); numbers past one minute (4 500 frames) and past 60
+/// minutes (up to 255:59:74) are delivered as stored, for plain and DST frames.
+#[test]
+fn frame_numbers_past_one_minute() {
+    for dst in [false, true] {
+        let numbers = [4_499, 4_500, 4_576, 270_074, 1_151_999];
+        let fs: Vec<PFrame> = numbers
+            .iter()
+            .map(|&number| PFrame { number, dst, data: vec![number as u8; 2 * FRAME_BYTES_PER_CHANNEL] })
+            .collect();
+        let (frames, malformed, _) = demux_with(2, &pack(&fs), None);
+        let got: Vec<u32> = frames.iter().map(|f| f.0).collect();
+        assert_eq!(got, numbers, "dst {dst}");
+        assert_eq!(malformed, 0);
+    }
+}

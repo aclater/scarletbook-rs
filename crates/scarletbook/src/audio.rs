@@ -535,6 +535,9 @@ pub struct AreaCursor {
     verify: Option<(u64, u64)>,
     /// The area, to scan it afresh when a seek index does not match the image.
     key: AreaKey,
+    /// The interval of the seek index this cursor was made from, if any: an index of
+    /// another interval refuses what it recorded (#476).
+    index_interval: Option<u32>,
     /// The malformed count and warnings reported before the first read: those of the
     /// scan a continuation moved this cursor ahead of (see [`AreaCursor::carry_counts`]).
     before_read: Option<Box<(u64, Vec<Warning>)>>,
@@ -632,6 +635,7 @@ impl AreaCursor {
             stop_lsn: u64::MAX,
             verify: None,
             key,
+            index_interval: None,
             before_read: None,
             speculate: None,
             claim: None,
@@ -683,11 +687,12 @@ impl AreaCursor {
             ResumedFrom::Checkpoint { lsn, .. } => lsn,
             _ => self.end_lsn,
         };
-        let mut damage = self.damage.take();
+        let (mut damage, index_interval) = (self.damage.take(), self.index_interval);
         *self = Self::with_key(self.key);
         self.image_id = image_id;
         self.keep_progress(counts);
-        (self.hints, self.hints_stale) = (hints, stale);
+        // Its seek hints are still recorded for the index it was made from (#476).
+        (self.hints, self.hints_stale, self.index_interval) = (hints, stale, index_interval);
         // A scan from the first sector that meets the marks: its state past them is what
         // the index's damage record keeps (#441).
         if let Some(d) = damage.as_deref_mut() {
@@ -1114,6 +1119,32 @@ impl AreaCursor {
         self.provisional.as_mut().map(|p| std::mem::take(&mut p.list)).unwrap_or_default()
     }
 
+    /// The interval this cursor's provisional checkpoints are numbered by, if it records
+    /// them.
+    pub(crate) fn provisional_interval(&self) -> Option<u64> {
+        self.provisional.as_deref().map(ProvisionalRecorder::interval)
+    }
+
+    /// Whether this cursor holds a provisional reading, seek hints or provisional
+    /// checkpoints for an index to take ([`AreaIndex::take_provisional`]).
+    pub(crate) fn has_provisional(&self) -> bool {
+        (!self.claim_registered && self.claim.as_ref().is_some_and(|c| c.lsn() > 0))
+            || self.provisional.as_ref().is_some_and(|p| !p.list.is_empty())
+            || self.hints_stale
+            || self.hints.as_deref().is_some_and(|h| !h.list.is_empty())
+    }
+
+    /// The area this cursor reads (its key).
+    pub(crate) fn key(&self) -> AreaKey {
+        self.key
+    }
+
+    /// The interval of the seek index this cursor was made from; `None` for a cursor
+    /// made without one.
+    pub(crate) fn index_interval(&self) -> Option<u32> {
+        self.index_interval
+    }
+
     /// Whether this cursor has anything for an index: checkpoints, a provisional reading
     /// or provisional checkpoints.
     #[inline]
@@ -1132,6 +1163,7 @@ impl AreaCursor {
     /// from the first sector, recording checkpoints past the index's frontier.
     pub(crate) fn resume(index: &AreaIndex, first: u32) -> Self {
         let mut cursor = Self::with_key(index.key());
+        cursor.index_interval = Some(index.interval());
         let slot = cursor.slot;
         let warn = |lsn: u32| Warning {
             code: WarningCode::AudioSectorMalformed,
@@ -1167,6 +1199,7 @@ impl AreaCursor {
     /// It records the index's checkpoints up to the first unreadable sector too.
     pub(crate) fn past_marks(index: &AreaIndex, mark: u64) -> Self {
         let mut cursor = Self::with_key(index.key());
+        cursor.index_interval = Some(index.interval());
         match mark.checked_sub(1).and_then(|lsn| index.checkpoint_before(lsn)) {
             Some(j) => cursor.resume_at(index, index.plan_at(j)),
             None => cursor.recorder = index.recorder(cursor.next_lsn),
@@ -1199,13 +1232,14 @@ impl AreaCursor {
     fn resume_damaged(&mut self, log: &Log, d: &DamageStart) {
         let (image_id, stop, counts) = (self.image_id, self.stop_lsn, self.take_progress());
         let (hints, stale) = (self.hints.take(), self.hints_stale);
-        let mut damage = self.damage.take();
+        let (mut damage, index_interval) = (self.damage.take(), self.index_interval);
         *self = Self::with_key(self.key);
         self.image_id = image_id;
         // A scan bounded by `scan_to` ([`AreaIndex::extend_past_marks`]) stays bounded.
         self.stop_lsn = stop;
         self.keep_progress(counts);
-        (self.hints, self.hints_stale) = (hints, stale);
+        // Its seek hints are still recorded for the index it was made from (#476).
+        (self.hints, self.hints_stale, self.index_interval) = (hints, stale, index_interval);
         if let Some(r) = damage.as_deref_mut() {
             r.resume(d);
         }
@@ -1308,8 +1342,10 @@ impl AreaCursor {
     /// processed so far only rebuilt the frame under assembly.
     fn discard_index(&mut self, log: &Log, lsn: u64) {
         let (image_id, stop, counts) = (self.image_id, self.stop_lsn, self.take_progress());
+        let index_interval = self.index_interval;
         *self = Self::with_key(self.key);
-        self.image_id = image_id;
+        // Still a cursor made from that index (#476), though it now holds nothing for one.
+        (self.image_id, self.index_interval) = (image_id, index_interval);
         self.keep_progress(counts);
         self.resumed = ResumedFrom::Discarded { lsn };
         if stop != u64::MAX {
@@ -2672,6 +2708,7 @@ impl TrackCursor {
         let mut cursor =
             exact.speculate(area, (first, end), (interval, index), (policy, marks)).estimated(area);
         cursor.area.record_hints(index.and_then(AreaIndex::hint_recorder));
+        cursor.area.index_interval = index.map(AreaIndex::interval);
         cursor
     }
 

@@ -981,3 +981,32 @@ fn replaced_records_keep_the_checkpoints_both_fit() {
     let middle = check(&mut disc, (playtime / 2, playtime * 6 / 10));
     assert!(checkpoint(middle).is_some_and(|l| l > first && l < second), "{middle:?}");
 }
+
+/// A cursor made from an index that restarts from the area's first sector at an unreadable
+/// sector before its checkpoint keeps its seek hints for that index: an index of another
+/// interval refuses them, unchanged, and one of that index's interval takes them (#476).
+#[test]
+fn a_restarted_cursors_hints_are_refused_by_another_interval() {
+    let (image, playtime, sectors) = frames_disc(if cfg!(miri) { 16 } else { 60 });
+    let mut disc = Disc::open(Cursor::new(image)).unwrap();
+    let (area, n) = area(&disc);
+    let options = IndexOptions::new().with_interval(2).with_hints(1, 64);
+    let mut own = AreaIndex::new(&area, n, options).unwrap();
+    while !own.extend(disc.image_mut(), 64).unwrap() {}
+    // Before every checkpoint the range starts from: the cursor restarts unindexed.
+    disc.unreadable_sectors().insert((AUDIO_LSN + 1) as u64, 1);
+    let first = playtime / 2;
+    let c =
+        TrackCursor::open_range(&area, first, playtime, n, CursorOptions::new().with_index(&own)).unwrap();
+    assert!(matches!(c.resumed_from(), ResumedFrom::Checkpoint { .. }), "{:?}", c.resumed_from());
+    let (_, mut c) = read(&mut disc, c, usize::MAX);
+    assert_eq!(c.resumed_from(), ResumedFrom::Start, "{sectors} sectors");
+    let mut wrong = AreaIndex::new(&area, n, options.with_interval(3)).unwrap();
+    let before = wrong.hint_count();
+    assert!(matches!(wrong.absorb(&mut c), Err(scarletbook::Error::InvalidArgument(_))));
+    assert_eq!(wrong.hint_count(), before);
+    // An index of the interval it was made from takes them.
+    let mut same = AreaIndex::new(&area, n, options).unwrap();
+    same.absorb(&mut c).unwrap();
+    assert!(same.hint_count() > 0);
+}
