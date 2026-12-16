@@ -1835,16 +1835,23 @@ impl AreaIndex {
     /// - if the cursor read another image than the one this index was built from in this
     ///   process (it then stops recording);
     /// - if it holds a provisional reading, seek hints or provisional checkpoints and is of
-    ///   another area or image size, or was made from an index of another interval (#476):
-    ///   the cursor is then left as it was, for the index it belongs to;
+    ///   another area or image size, or was made from an index of another interval (#476),
+    ///   or holds damage checkpoints of another area, image size or interval (#496): the
+    ///   cursor is then left as it was, for the index it belongs to;
     /// - if it was made from an index of another area, image size or interval, if its
     ///   checkpoints do not join this index's (it started past the frontier), or if they
     ///   differ from those held, do not continue them or count other malformed sectors
     ///   than the index would keep (another image with the same key, or a loaded index
     ///   whose checkpoints are not of this image).
+    ///
+    /// A cursor with nothing to take (no checkpoints, no damage checkpoints and nothing
+    /// provisional, such as one made from a complete index that met no unreadable sector)
+    /// returns `Ok(())` whatever its area or interval: the index is unchanged, and the cursor
+    /// loses nothing.
     pub fn absorb(&mut self, cursor: &mut impl crate::audio::SeekCursor) -> Result<(), Error> {
         let cursor = crate::audio::sealed::Sealed::area_cursor_mut(cursor);
-        match self.check_provisional(cursor).and_then(|()| self.take_from(cursor)) {
+        let checked = self.check_provisional(cursor).and_then(|()| self.check_damage(cursor));
+        match checked.and_then(|()| self.take_from(cursor)) {
             Ok(()) => {
                 Self::drain(cursor);
                 self.take_provisional(cursor);
@@ -1877,6 +1884,19 @@ impl AreaIndex {
             return Err(Error::InvalidArgument("cursor of another image than the seek index's"));
         }
         Ok(())
+    }
+
+    /// Refuses, before anything is taken, a cursor with damage checkpoints of another area,
+    /// image size or interval (#496): [`AreaIndex::take_from`] would take none of them, and
+    /// draining the cursor would then lose them for the index it belongs to. Its image is
+    /// checked by `take_from`, before anything is taken.
+    fn check_damage(&self, cursor: &AreaCursor) -> Result<(), Error> {
+        match cursor.damage_recorder().filter(|d| d.has_news()) {
+            Some(d) if !self.damage_fits(d) => {
+                Err(Error::InvalidArgument("cursor of another area, image size or seek interval"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether `cursor` read another image than the one this index is of.

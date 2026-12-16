@@ -509,6 +509,12 @@ impl AreaIndex {
         }
     }
 
+    /// Whether `r` records damage checkpoints of this index's area, image size and
+    /// interval: those [`AreaIndex::take_damage`] can take (#496).
+    pub(crate) fn damage_fits(&self, r: &DamageRecorder) -> bool {
+        r.key == self.key && r.interval == self.interval && r.start == self.start
+    }
+
     /// Takes the damage checkpoints `r` recorded, with the malformed sectors `warnings` of
     /// its scan (from the area's first sector): see [`Damage::join`], the newer replacing
     /// the record when their marks differ.

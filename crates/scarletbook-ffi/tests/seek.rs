@@ -699,6 +699,41 @@ fn absorb_refuses_a_reading_of_another_area_or_interval() {
     free(disc);
 }
 
+/// `sb_track_audio_absorb` refuses damage checkpoints for an index of another area or
+/// interval with `SB_STATUS_INVALID_ARGUMENT`, the index unchanged (#496): the handle is
+/// left as it was, and the complete index it was opened with then takes the record.
+#[test]
+#[cfg_attr(miri, ignore = "reads a corpus image")]
+fn absorb_refuses_damage_checkpoints_of_another_area_or_interval() {
+    let bytes = image("dst-features-2ch-6ch");
+    let disc = open(&bytes);
+    let p = playtime(disc, 0);
+    let index = index_new(disc, 0, 4).unwrap();
+    while !extend(disc, index, 1 << 20).unwrap() {}
+    let other_area = index_new(disc, 1, 4).unwrap();
+    let other_interval = index_new(disc, 0, 2).unwrap();
+    let mut a = SbAreaInfo::default();
+    // SAFETY: a live handle and a valid out-pointer.
+    assert_eq!(unsafe { sb_disc_area(disc, 0, &mut a) }, SbStatus::Ok);
+    // SAFETY: a live handle.
+    assert_eq!(unsafe { sb_disc_unreadable_add(disc, u64::from(a.audio_start_lsn) + 1, 1) }, SbStatus::Ok);
+    let h = open_indexed(disc, 0, (p / 2, p), index).unwrap();
+    read_all(h, disc);
+    for wrong in [other_area, other_interval] {
+        let before = save(wrong);
+        assert_eq!(absorb(h, wrong), SbStatus::InvalidArgument);
+        assert_eq!(save(wrong), before, "unchanged");
+    }
+    assert_eq!(save(index)[14] & 4, 0, "no damage record yet");
+    assert_eq!(absorb(h, index), SbStatus::Ok);
+    assert_eq!(save(index)[14] & 4, 4, "the damage record, taken by the handle's own index");
+    audio_free(h);
+    for i in [index, other_area, other_interval] {
+        index_free(i);
+    }
+    free(disc);
+}
+
 /// A verdict on an index given to `sb_disc_seek_index_set` before its queue was drained is
 /// returned once, by `sb_seek_index_event_next` on that index, and not by the disc (#326):
 /// the disc keeps a copy without it. Under Miri, on forty one-sector frames.
