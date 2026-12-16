@@ -82,14 +82,12 @@ exclude_re = [
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace byte_lut -> bool with false$",
     # P: Lut vs ScaledLut form, private; fill and decode both use byte_lut so stay consistent; fast_loop_matches_general_* (every nch, both Words) checks the form chosen vs run_general.
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace byte_lut -> bool with true$",
-    # R: All inputs are strictly increasing already: both loaders (persist.rs index and damage) refuse lsn <= previous before calling; scan warnings come one per sector in LSN order, none on replay.
+    # R: m < below: both loaders refuse an LSN at or past the limit, and both joining paths cut the list below it first. w[0] < w[1]: both loaders refuse lsn <= previous; scan warnings come one per sector in LSN order.
     "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::malformed_fit$",
     # E: Claim LSNs (locate's lo < hi, hints and track starts filtered to [start,end), provisional boundaries of read sectors) are all below end; claims are not persisted.
     "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::reaches$",
     # E: Numbered keys are distinct grid boundaries > frontier >= start (k>=1), at most boundaries-1, and prune keeps none <= frontier: len<most always holds
     "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::take_provisional$",
-    # R: The same conjunction's lsn < b, with b = first_in(s0, end) < end, already implies lsn < end
-    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::verify$",
     # P: Lists are strictly increasing (reads go forward; merged samples sorted): sorted is false, so sort+dedup runs on sorted unique input: same samples, extra sort.
     "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with == in AreaIndex::add_hints$",
     # P: Strictly increasing lists of len>=2 give sorted=false (len 1 unchanged): always sorts and dedups already sorted unique input; same samples.
@@ -218,7 +216,6 @@ exclude_re = [
     "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace == with != in DamageCandidates::choose$",
     "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace > with >= in Damage::joins$",
     "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace DamageRecorder::has_news -> bool with true$",
-    "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace DamageRecorder::restart with \\(\\)$",
     # Untested, tracked in #480 (seek/persist.rs).
     "^crates/scarletbook/src/seek/persist\\.rs:\\d+:\\d+: replace - with \\+ in load_damage$",
 ]
