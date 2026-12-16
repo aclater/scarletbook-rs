@@ -1,0 +1,1 @@
+| 2026-12-16 | `AreaIndex::absorb` refuses a provisional cursor of another area, image size, interval or image (#476) | Seek index code and tests only (`seek.rs`, `audio.rs`, the C ABI's absorb documentation and a C ABI test); own derivation from the library's documented `absorb` contract. No new sources consulted. |
