@@ -1807,6 +1807,17 @@ mod tests {
         assert_ne!(Isa::detect(), Isa::generic());
     }
 
+    /// A read of exactly the bits left succeeds (a header may end at the frame's end,
+    /// specification 5, 5.2); one more bit is a truncated header.
+    #[test]
+    fn bits_read_to_the_end() {
+        let mut bits = Bits::new(&[0xA5]);
+        assert_eq!(bits.read(3), Ok(0b101));
+        assert_eq!(bits.read(5), Ok(0b00101));
+        assert_eq!(bits.read(1), Err(DstError::HeaderTruncated));
+        assert_eq!(Bits::new(&[0xFF]).read(9), Err(DstError::HeaderTruncated));
+    }
+
     #[test]
     fn round8_floors() {
         assert_eq!(round8(-5), -1);

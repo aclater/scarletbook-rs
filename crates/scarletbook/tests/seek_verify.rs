@@ -441,12 +441,17 @@ impl<F> std::io::Seek for Hooked<F> {
 /// An image small enough for Miri, with its speculative disc: an interval of 4 sectors and
 /// no minimum gap, so that a range near the end reads provisionally.
 fn small_disc() -> (Vec<u8>, Disc<Cursor<Vec<u8>>>) {
+    small_disc_with(4)
+}
+
+/// [`small_disc`] with an interval of `interval` sectors.
+fn small_disc_with(interval: u32) -> (Vec<u8>, Disc<Cursor<Vec<u8>>>) {
     let fs: Vec<PFrame> =
         (0..48).map(|k| PFrame { number: k, dst: true, data: vec![k as u8; 1500] }).collect();
     let tracks = vec![TrackSpec { start: 0, duration: 48 }];
     let img = Spec { channels: 2, playtime: 48, tracks, audio: pack(&fs) }.build();
     let mut disc = Disc::open(Cursor::new(img.clone())).unwrap();
-    disc.enable_seek_index(Slot::TwoChannel, IndexOptions::new().with_interval(4)).unwrap();
+    disc.enable_seek_index(Slot::TwoChannel, IndexOptions::new().with_interval(interval)).unwrap();
     let options = SpeculativeOptions::new().with_min_gap_sectors(0);
     disc.set_seek_policy(Slot::TwoChannel, SeekPolicy::Speculative(options)).unwrap();
     (img, disc)
@@ -464,6 +469,33 @@ fn small_reading(disc: &mut Disc<Cursor<Vec<u8>>>, cursor: TrackCursor) -> Track
     );
     assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
     c
+}
+
+/// Unreadable sectors marked after a provisional reading (#435): one at or before its `L`
+/// settles it as unverified; one just past `L`, which stops the index's checkpoints before
+/// they reach `L`, still lets the check rebuild the state at `L` from the last checkpoint
+/// before it. Either way the reading is settled once, and none is left pending.
+#[test]
+fn readings_next_to_unreadable_sectors_are_settled() {
+    for before in [true, false] {
+        let (_, mut disc) = small_disc_with(3);
+        let c = disc.frames_cursor(Slot::TwoChannel, FrameSpan::Range(40, 45), CursorOptions::new()).unwrap();
+        let c = small_reading(&mut disc, c);
+        let Speculation::Pending { lsn, .. } = c.speculation() else { panic!("{:?}", c.speculation()) };
+        let s0 = u64::from(disc.toc().area(Slot::TwoChannel).unwrap().audio_start_lsn);
+        // Off a checkpoint boundary (the interval is 3), so that the checkpoints stop before `L`.
+        assert!(lsn > s0 + 3 && (lsn - s0) % 3 != 0, "L {lsn}, area from {s0}");
+        disc.unreadable_sectors().insert(if before { lsn - 2 } else { lsn + 1 }, 1);
+        let events = verify_all(&mut disc);
+        assert_eq!(events.len(), 1, "{events:?}");
+        if before {
+            assert!(matches!(c.speculation(), Speculation::Unverified { .. }), "{:?}", c.speculation());
+        } else {
+            assert!(matches!(c.speculation(), Speculation::Confirmed { .. }), "{:?}", c.speculation());
+        }
+        assert_eq!(events[0].speculation, c.speculation());
+        assert_eq!(disc.seek_index(Slot::TwoChannel).unwrap().pending_claim_count(), 0);
+    }
 }
 
 /// A reading registered through a disc sharing the index while the pass that completes the

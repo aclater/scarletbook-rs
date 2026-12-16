@@ -2604,8 +2604,31 @@ mod tests {
             ix.provisional.insert(lsn, p(seen));
         }
         assert_eq!(ix.plan_provisional(15).map(|x| x.0), Some(110));
+        // A reading that had delivered frames up to 9 only: 110 still serves frame 10.
+        assert_eq!(ix.plan_provisional(10).map(|x| x.0), Some(110));
         assert_eq!(ix.plan_provisional(35), None, "between the readings");
         assert_eq!(ix.plan_provisional(55).map(|x| x.0), Some(160));
+    }
+
+    /// The LSN a cursor starts at: the area's first sector before any checkpoint, the
+    /// planned checkpoint, and none past the end state.
+    #[test]
+    fn plan_lsn_follows_the_plan() {
+        assert_eq!(index(&[], None).plan_lsn(5), Some(100));
+        let done = index(&[0, 3], Some(7));
+        assert_eq!(done.plan_lsn(2), Some(100));
+        assert_eq!(done.plan_lsn(6), Some(110));
+        assert_eq!(done.plan_lsn(7), None);
+    }
+
+    /// `memory` counts each list's capacity: the malformed sectors' among them.
+    #[test]
+    fn memory_counts_the_malformed_list() {
+        let mut ix = index(&[], None);
+        let before = ix.memory();
+        ix.malformed = Vec::with_capacity(1000);
+        let added = ix.malformed.capacity() * std::mem::size_of::<u32>();
+        assert_eq!(ix.memory(), before + added);
     }
 
     #[test]
@@ -2651,6 +2674,101 @@ mod tests {
         );
         assert_eq!(ix.hint(505, 520, 1000).map(|h| h.0), Some(150));
         assert_eq!(ix.hint(700, 710, 1000), None, "beyond the reach");
+    }
+
+    /// Thinning a loaded index whose hints' frame numbers do not increase: a hint below the
+    /// one before it counts as far from it, like the first, so the closest pair goes first.
+    #[test]
+    fn hints_thin_with_decreasing_frame_numbers() {
+        let mut ix = index(&[], None);
+        ix.samples = vec![(101, 10), (102, 5), (103, 20)];
+        ix.thin_hints(2);
+        assert_eq!(ix.samples, [(101, 10), (102, 5)]);
+    }
+
+    /// An area of `n` sectors where frame `t` starts at sector `at[t]`; the other sectors
+    /// hold no frame record.
+    fn image_at(at: &[u64], n: u64) -> Image<std::io::Cursor<Vec<u8>>> {
+        let mut bytes = vec![0u8; n as usize * SECTOR_SIZE];
+        for (t, &lsn) in at.iter().enumerate() {
+            let t = t as u32;
+            let sector = &mut bytes[lsn as usize * SECTOR_SIZE..];
+            sector[0] = 1 << 2;
+            sector[1..4].copy_from_slice(&[(t / 75 / 60) as u8, (t / 75 % 60) as u8, (t % 75) as u8]);
+        }
+        Image::options().with_format(crate::SectorFormat::Plain).open(std::io::Cursor::new(bytes)).unwrap()
+    }
+
+    /// An area of 1000 frames: frames 0 to 499 take a sector each, the others `spacing`
+    /// sectors each. A search past sector 500 guided by the average density overshoots.
+    fn quiet_then_loud(spacing: u64) -> (Image<std::io::Cursor<Vec<u8>>>, u64) {
+        let at: Vec<u64> = (0..1000).map(|t| if t < 500 { t } else { 500 + (t - 500) * spacing }).collect();
+        let n = 500 + 500 * spacing;
+        (image_at(&at, n), n)
+    }
+
+    /// The cap documented on `SpeculativeOptions::max_probes`, which keeps the search within
+    /// specification 7, 7.1 item 3: however many probes the options allow, a search makes at
+    /// most `2 x ceil(log2(n + 1)) + 4` reads in an area of `n` sectors, even one-sector
+    /// probes through stretches of sectors with no frame record (here, unbounded, the search
+    /// would make 66 reads for frame 450, and up to 97 at another spacing).
+    #[test]
+    fn probes_stay_within_the_documented_cap() {
+        let cases: &[(u64, u32)] =
+            if cfg!(miri) { &[(20, 450)] } else { &[(20, 450), (20, 900), (30, 250), (30, 500)] };
+        for &(spacing, first) in cases {
+            let (mut image, n) = quiet_then_loud(spacing);
+            let options = SpeculativeOptions::new().with_probe_sectors(1).with_max_probes(u32::MAX);
+            let cap = 2 * (u64::BITS - n.leading_zeros()) + 4;
+            let mut calls = 0;
+            let found =
+                locate(&mut image, (0, n), (first, 1000), &[(0, 0)], &options, &mut |_| calls += 1).unwrap();
+            assert!(
+                found.reads <= cap && calls <= cap,
+                "spacing {spacing}, frame {first}: {found:?}, cap {cap}"
+            );
+        }
+    }
+
+    /// Probes of 1 and 2 sectors, fewer than half a probe plus [`ILLINOIS_MARGIN`], through
+    /// regula falsi: its guess backs off by that much without underflowing.
+    #[test]
+    fn small_probes_through_regula_falsi() {
+        let (mut image, n) = quiet_then_loud(8);
+        let firsts: &[u32] = if cfg!(miri) { &[450] } else { &[150, 250, 450, 500] };
+        for per in [1, 2] {
+            let options = SpeculativeOptions::new().with_probe_sectors(per);
+            for &first in firsts {
+                let found =
+                    locate(&mut image, (0, n), (first, 1000), &[(0, 0)], &options, &mut |_| ()).unwrap();
+                assert!(found.lsn > 0 && found.frame < first, "{per}, frame {first}: {found:?}");
+            }
+        }
+    }
+
+    /// An area of `frames` frames whose frame `t` starts at sector `t * spacing` and whose
+    /// other sectors hold no frame record.
+    fn sparse_image(frames: u32, spacing: u64) -> Image<std::io::Cursor<Vec<u8>>> {
+        let at: Vec<u64> = (0..u64::from(frames)).map(|t| t * spacing).collect();
+        image_at(&at, u64::from(frames) * spacing)
+    }
+
+    /// One-sector and two-sector probes through sectors with no frame record: the read that
+    /// holds the sector found is handed on, so that it is not read again.
+    #[test]
+    fn the_read_holding_the_sector_found_is_handed_on() {
+        let mut image = sparse_image(60, 3);
+        let firsts: &[u32] = if cfg!(miri) { &[41] } else { &[13, 29, 41, 55] };
+        for per in [1, 2] {
+            let options = SpeculativeOptions::new().with_probe_sectors(per);
+            for &first in firsts {
+                let found =
+                    locate(&mut image, (0, 180), (first, 60), &[(0, 0)], &options, &mut |_| ()).unwrap();
+                assert!(found.lsn > 0 && found.frame < first, "{per}, frame {first}: {found:?}");
+                let (at, bytes, _) = found.chunk.as_ref().expect("the read that holds lsn");
+                assert!((*at..*at + (bytes.len() / SECTOR_SIZE) as u64).contains(&found.lsn));
+            }
+        }
     }
 
     /// Issue #434: where the bit rate rises, a read back from the first probe sized at the

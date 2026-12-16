@@ -233,6 +233,40 @@ fn track_audio_reports_a_suspect_reading() {
     ));
 }
 
+/// A small disc whose master TOC (and its two copies) points the multichannel slot at
+/// `toc_lsn`, `toc_sectors` long: no area TOC is there, so the disc has its 2-channel area
+/// only, but the other area's TOC copy still counts in the layout check of 4.2 item 8.
+fn other_toc_at(toc_lsn: u32, toc_sectors: u16) -> Disc<Cursor<Vec<u8>>> {
+    let fs: Vec<PFrame> =
+        (0..48).map(|k| PFrame { number: k, dst: true, data: vec![k as u8; 1500] }).collect();
+    let tracks = vec![TrackSpec { start: 0, duration: 48 }];
+    let mut img = Spec { channels: 2, playtime: 48, tracks, audio: pack(&fs) }.build();
+    for master in [510, 520, 530] {
+        img[master * S + 72..master * S + 76].copy_from_slice(&toc_lsn.to_be_bytes());
+        img[master * S + 86..master * S + 88].copy_from_slice(&toc_sectors.to_be_bytes());
+    }
+    let mut disc = Disc::open(Cursor::new(img)).unwrap();
+    assert_eq!(disc.toc().master.multichannel.toc1_lsn, toc_lsn);
+    disc.set_seek_policy(SLOT, SeekPolicy::Speculative(SpeculativeOptions::new().with_min_gap_sectors(0)))
+        .unwrap();
+    disc
+}
+
+/// The other area's TOC copy makes a layout suspect only where its sectors overlap this
+/// area's audio sectors: one well before them, whose LSN times its length would reach past
+/// their start, does not.
+#[test]
+fn another_areas_toc_before_the_audio_is_not_suspect() {
+    for (toc_lsn, suspect) in [(100, None), (common::AUDIO_LSN as u32 - 5, Some(Suspect::AreaLayout))] {
+        let mut disc = other_toc_at(toc_lsn, 6);
+        let c = disc.frames_cursor(SLOT, FrameSpan::Range(40, 45), CursorOptions::new()).unwrap();
+        let (got, c) = read(&mut disc, c);
+        assert_eq!(got.len(), 5);
+        assert!(matches!(c.speculation(), Speculation::Pending { .. }), "{:?}", c.speculation());
+        assert_eq!(c.suspect(), suspect, "other area's TOC at {toc_lsn}");
+    }
+}
+
 /// A cursor made for an image of more sectors than the one it reads must not take the
 /// missing sectors for the end of the area: the image is not the one it was checked against
 /// (4.2 item 1 defines `S1'` from that image's size), so the read is refused, logged, and
