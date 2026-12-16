@@ -1,1 +1,0 @@
-| 2026-12-16 | `AreaIndex::absorb` refuses damage checkpoints of another area, image size or interval (#496) | Seek index code and tests only (`seek.rs`, `seek/damage.rs`, the C ABI's absorb documentation and a C ABI test); own derivation from the library's documented `absorb` contract. No new sources consulted. |

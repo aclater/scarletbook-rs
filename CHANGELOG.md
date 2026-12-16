@@ -11,6 +11,28 @@ from 0.5.8).
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-16
+
+**1.3.4 is a bug-fix release: `AreaIndex::absorb` now refuses, as documented, a cursor whose damage checkpoints are of another area, image size or interval, instead of returning `Ok` and losing its damage record (#496, #497). There is no API or ABI change.** Rust code that builds against 1.3.3 builds against 1.3.4 with only the version changed; C programs need no change (`SB_ABI_VERSION` 2; the header changes only in the documentation of `sb_track_audio_absorb`).
+
+- **Who is affected:** only callers that hold their own `AreaIndex` and absorb cursors into it, with `AreaIndex::absorb` or the C `sb_track_audio_absorb` and `sb_raw_frames_absorb`, and only for a cursor made from a complete index that then met an unreadable sector, passed to an index of another area, image size or interval. A disc's own index (`Disc::enable_seek_index`, its iterators and `Disc::absorb_seek_checkpoints`) is handled as before.
+- **What went wrong:** such an absorb returned `Ok` but took nothing, and drained the cursor, so its damage record was lost for its own index. An index of no image yet was also tied to the cursor's image. Decoded frames were always correct; the loss only meant the cursor's own index could not resume past that damage next time.
+- **Now:** such an absorb returns `InvalidArgument` (`SB_STATUS_INVALID_ARGUMENT`), with the index and the cursor unchanged, so the cursor keeps its damage record for its own index. A cursor with nothing to take is still absorbed with `Ok`, whatever its area or interval.
+- **Found by** the cargo-mutants triage (#465), which also added tests (#487–#492) and removed a redundant assignment in `AreaIndex::from_bytes` (#494, no change in behaviour).
+- **Checked against 1.3.3:** `cargo semver-checks --baseline-rev v1.3.3 --release-type patch` finds no semver update required for `scarletbook` and `scarletbook-ffi` (default and all features). `abi-check.py` passes with `SB_ABI_VERSION` 2, and `abi/abi-2.txt` is unchanged.
+- **No benchmark table.** The fix is a check on `absorb` of a caller's index, off the hot path: nothing decodes, converts or reads differently. 1.0.0's table stands for 1.3.4's throughput.
+- **Not measured:** timings (none taken).
+
+### Changed
+
+- `AreaIndex::from_bytes` sets the loaded index's inline budget in one place, at the end, where it is bounded by the caller's maximum; it no longer sets it first to the saved value as well. No change in behaviour: nothing read it in between. This removes a `cargo mutants` survivor that no test could kill (#465).
+- More unit tests of the seek index and the DST decoder, for mutants that `cargo mutants` found surviving: a bit read that ends at the frame's end, the cap on search reads and regula falsi with probes of 1 and 2 sectors, an output of the wrong length, exactly 7 unread code bits, a provisional reading next to unreadable sectors, another area's TOC before the audio, `AreaIndex::memory`, thinning hints out of order, and the planned start sector. Tests only; the library is unchanged (#465).
+- More unit tests of the seek index, for mutants that `cargo mutants` found surviving: a sector's first frame record past one minute, `AreaIndex` equality with other checkpoints, a confirmation kept again with another digest, thinning hints from frame 0, and the next unmarked boundary past a marked run. Tests only; the library is unchanged (#465).
+
+### Fixed
+
+- `AreaIndex::absorb` (and `sb_track_audio_absorb`, `sb_raw_frames_absorb` in the C ABI) now returns `Error::InvalidArgument` (`SB_STATUS_INVALID_ARGUMENT`), with the index and the cursor unchanged, for a cursor whose damage checkpoints are of another area, image size or interval, as documented. Before, it returned `Ok`, took nothing and then drained the cursor, so that the damage record was lost for the cursor's own index, and an index of no image yet was tied to the cursor's image. A cursor with nothing to take is still absorbed with `Ok`, whatever its area or interval (#496, #497).
+
 ## [1.3.3] - 2026-12-16
 
 **1.3.3 is a bug-fix release: `AreaIndex::absorb` now refuses, as documented, a provisional cursor of another area, image size, interval or image, instead of taking its provisional reading and seek hints (#476, #484). There is no API or ABI change.** Rust code that builds against 1.3.2 builds against 1.3.3 with only the version changed; C programs need no change (`SB_ABI_VERSION` 2; the header changes only in the documentation of `sb_track_audio_absorb`).
