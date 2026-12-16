@@ -2810,6 +2810,50 @@ mod tests {
         }
     }
 
+    /// A sector's first frame record, as a frame number: its timecode's minutes, seconds
+    /// and frames (specification 4, 4.3.2); none for a sector of no frame record.
+    #[test]
+    fn first_record_counts_minutes() {
+        // One frame record, no packet: the timecode follows the header.
+        let mut sector = [(1 << 2), 2, 3, 4];
+        assert_eq!(first_record(&sector), Some((2 * 60 + 3) * 75 + 4));
+        sector[0] = 0;
+        assert_eq!(first_record(&sector), None);
+    }
+
+    /// Indexes of other checkpoints are not equal, the rest of their state the same.
+    #[test]
+    fn indexes_of_other_checkpoints_differ() {
+        assert_eq!(index(&[0, 3], None), index(&[0, 3], None));
+        assert_ne!(index(&[0, 3], None), index(&[0, 4], None));
+        assert_ne!(index(&[0], None), index(&[0, 3], None));
+    }
+
+    /// A confirmation of a sector kept again with its digest keeps the smallest `u`; with
+    /// another digest (the sector read otherwise), it replaces the one held.
+    #[test]
+    fn a_confirmation_of_another_digest_replaces_the_one_held() {
+        let mut ix = index(&[], None);
+        ix.fingerprint_checked = true;
+        ix.keep_confirmation(150, 8, 1);
+        ix.keep_confirmation(150, 10, 1);
+        assert_eq!(ix.confirmation(150, 9), Some(1));
+        ix.keep_confirmation(150, 12, 2);
+        assert_eq!(ix.confirmation(150, 12), Some(2));
+        assert_eq!(ix.confirmation(150, 11), None);
+        assert_eq!(ix.confirmation_count(), 1);
+    }
+
+    /// Thinning hints that begin at frame 0: the gaps are differences of frame numbers, the
+    /// closest pair's later hint goes first.
+    #[test]
+    fn hints_thin_from_frame_zero() {
+        let mut ix = index(&[], None);
+        ix.samples = vec![(101, 0), (102, 10), (103, 11), (104, 30)];
+        ix.thin_hints(3);
+        assert_eq!(ix.samples, [(101, 0), (102, 10), (104, 30)]);
+    }
+
     #[test]
     fn digest_is_fnv1a() {
         // FNV-1a of 2048 zero bytes, computed independently.
