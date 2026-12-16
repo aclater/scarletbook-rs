@@ -2864,4 +2864,122 @@ mod tests {
         assert_eq!(digest(&[0; SECTOR_SIZE]), h);
         assert_ne!(digest(&[0; SECTOR_SIZE]), digest(&[1; SECTOR_SIZE]));
     }
+    /// `queue_events` keeps the last [`MAX_EVENTS`], whether the events come in one batch
+    /// longer than the cap or a few at a time onto a full queue.
+    #[test]
+    fn queued_events_keep_the_last_max_events() {
+        let event = |claim| SeekEvent {
+            slot: crate::Slot::TwoChannel,
+            claim,
+            speculation: Speculation::Unverified { lsn: 1, first: 0 },
+        };
+        let mut queue = Vec::new();
+        queue_events(&mut queue, (0..MAX_EVENTS as u64 + 5).map(event));
+        assert_eq!(queue.len(), MAX_EVENTS);
+        assert_eq!((queue[0].claim, queue[MAX_EVENTS - 1].claim), (5, MAX_EVENTS as u64 + 4));
+        let next = MAX_EVENTS as u64 + 5;
+        queue_events(&mut queue, (next..next + 5).map(event));
+        assert_eq!(queue.len(), MAX_EVENTS);
+        assert_eq!((queue[0].claim, queue[MAX_EVENTS - 1].claim), (10, next + 4));
+    }
+
+    /// The end of the read `hint` gives for a range it holds no later sample for (`false`):
+    /// from the last sample of the hint's run below `end`, the range's remaining frames at the
+    /// larger of the local density and the area's average, plus a quarter and 4 sectors. The
+    /// local density is the run's when it spans 3 frames or more, else that between the
+    /// previous sample and the hint when the previous sample is below it in sector and frame.
+    #[test]
+    fn hint_reads_at_the_larger_density() {
+        // The index's area is sectors 100 to 200: over 100 frames, 1 sector per frame.
+        let hint = |samples: &[(u32, u32)], first, end, playtime| {
+            let mut ix = index(&[], None);
+            ix.samples = samples.to_vec();
+            ix.hint(first, end, playtime)
+        };
+        let read = |from: u64, frames: u64, s: u64, f: u64| {
+            let span = frames * s / f;
+            from + span + span / 4 + 4
+        };
+        // A run of 3 frames, 10 sectors each: from its end at that density.
+        assert_eq!(hint(&[(110, 10), (140, 13)], 11, 40, 100), Some((110, 10, read(140, 27, 30, 3), false)));
+        // A run of 2 frames: too short, the average density from its end.
+        assert_eq!(hint(&[(110, 10), (130, 12)], 11, 40, 100), Some((110, 10, read(130, 28, 1, 1), false)));
+        // The previous sample, 8 frames and 90 sectors before the hint: denser than average.
+        assert_eq!(hint(&[(100, 2), (190, 10)], 15, 40, 100), Some((190, 10, read(190, 30, 90, 8), false)));
+        // A previous sample of the same frame number gives no density: the average.
+        assert_eq!(hint(&[(100, 10), (110, 10)], 20, 40, 100), Some((110, 10, read(110, 30, 1, 1), false)));
+        // Over 10 frames, the average is 10 sectors per frame; the previous sample's 40 sectors
+        // over 8 frames are sparser.
+        assert_eq!(hint(&[(150, 2), (190, 10)], 15, 40, 10), Some((190, 10, read(190, 30, 10, 1), false)));
+    }
+
+    /// The search on an area whose bit rate rises 8-fold at frame 500, pinned: for each
+    /// frame wanted and search interval, the sector found, its frame and the sizes of the
+    /// reads. In the quiet part the probes close in from below, the 5th read reads what is
+    /// left of [`LAST_READ_BUDGET`] (#123) and regula falsi then reads back through its upper
+    /// bound; in the loud part the second probe follows the first's local density. Intervals
+    /// that begin past sector 0 (a hint or a checkpoint below the frame) search from there.
+    #[test]
+    fn search_reads_are_pinned_where_the_bit_rate_rises() {
+        type Case = (u64, u32, u32, u64, u32, &'static [u64]);
+        // (interval start, its frame number, frame wanted, sector found, its frame, reads).
+        const CASES: &[Case] = &[
+            (0, 0, 100, 99, 99, &[8, 8]),
+            (0, 0, 300, 266, 266, &[8, 8, 8, 8, 48]),
+            (0, 0, 425, 423, 423, &[8, 8, 8, 8, 48, 8, 8]),
+            (0, 0, 475, 474, 474, &[8, 8, 8, 8, 48, 8, 8, 8]),
+            (0, 0, 525, 692, 524, &[8, 8, 8]),
+            (0, 0, 975, 4292, 974, &[8, 8, 50]),
+            (100, 100, 450, 433, 433, &[8, 8, 8, 8, 48, 8, 8]),
+            (520, 502, 600, 1292, 599, &[8, 8, 8, 32]),
+            (1000, 562, 800, 2884, 798, &[8, 8, 8, 8]),
+        ];
+        let (mut image, n) = quiet_then_loud(8);
+        let options = SpeculativeOptions::new();
+        for &(lo, lo_t, first, lsn, frame, reads) in CASES {
+            let mut sizes = Vec::new();
+            let found =
+                locate(&mut image, (lo, n), (first, 1000), &[(lo, lo_t)], &options, &mut |c| sizes.push(c))
+                    .unwrap();
+            assert_eq!((found.lsn, found.frame, &sizes[..]), (lsn, frame, reads), "from {lo}, frame {first}");
+            assert_eq!((found.reads as usize, found.used), (reads.len(), reads.iter().sum()));
+        }
+    }
+
+    /// With probes of 1 or 2 sectors through sectors of no frame record, the search stops
+    /// only once the sector found is within [`CLOSE_SECTORS`] and a probe of frame `first`.
+    #[test]
+    fn sparse_search_ends_close_before_the_frame() {
+        let mut image = sparse_image(60, 3);
+        for per in [1, 2] {
+            let options = SpeculativeOptions::new().with_probe_sectors(per);
+            let found = locate(&mut image, (0, 180), (41, 60), &[(0, 0)], &options, &mut |_| ()).unwrap();
+            assert!(
+                found.frame < 41 && 3 * 41 - found.lsn <= CLOSE_SECTORS + u64::from(per),
+                "{per}: {found:?}"
+            );
+        }
+    }
+
+    /// An interval that begins between two frames' sectors (as from a checkpoint), where the
+    /// frames take 60 sectors each and the area's average is lower: the read back from the
+    /// first probe's upper bound begins below the interval's start and finds no sector below
+    /// the frame wanted. With no sector left to search before it, the search ends there, at
+    /// the interval's start with nothing found, instead of going on below the interval.
+    #[test]
+    fn a_read_back_below_the_interval_start_ends_the_search() {
+        // Frames 0 to 9 take 60 sectors each, the others 40.
+        const FRAMES: u64 = 60;
+        let at: Vec<u64> = (0..FRAMES).map(|t| if t < 10 { t * 60 } else { 600 + (t - 10) * 40 }).collect();
+        let n = at[at.len() - 1] + 40;
+        let mut image = image_at(&at, n);
+        // From sector 200, between frame 3 (sector 180) and frame 4 (sector 240), for frame 4.
+        let options = SpeculativeOptions::new().with_probe_sectors(2);
+        let mut sizes = Vec::new();
+        let found =
+            locate(&mut image, (200, n), (4, FRAMES as u32), &[(200, 3)], &options, &mut |c| sizes.push(c))
+                .unwrap();
+        assert_eq!((found.lsn, found.frame, found.chunk.is_none()), (200, 0, true), "{found:?}");
+        assert_eq!(sizes, [2, 2, 50]);
+    }
 }
