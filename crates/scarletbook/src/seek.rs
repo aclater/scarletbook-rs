@@ -1001,7 +1001,11 @@ pub(crate) fn locate<R: Read + Seek>(
                 last = Some((at + i, t));
                 if t < first {
                     (below, above) = (Some((at + i, t)), None);
-                } else if below.is_some() && above.is_none() {
+                } else if above.is_none() {
+                    // The first record at or past `first` after the last one below it. One
+                    // noted before any record below it is never read: a later record below
+                    // resets it, and without one `above` is read only where `below` is Some
+                    // (#465).
                     above = Some((at + i, t));
                 }
             }
