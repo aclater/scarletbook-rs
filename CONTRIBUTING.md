@@ -217,8 +217,11 @@ Mutation testing (#465): `.github/workflows/mutants.yml` runs
 and DST decoder. Each mutant is one small change to the code, built and tested; one the
 tests still pass ("missed") is behaviour no test checks. A missed mutant that changes real
 behaviour wants a test; one that cannot change behaviour (an equivalent mutant) goes into
-`exclude_re` in `.cargo/mutants.toml` with its reason. A missed mutant not in that list
-fails the weekly job, which is not a required check and never runs on pull requests. To run
+`exclude_re` in `.cargo/mutants.toml` with its reason. Known survivors that no pattern can
+leave out alone are listed, with a count per file, function and change and their issue, in
+`.cargo/mutants-known.toml`. A missed mutant not in that list, or missed more often than
+listed, fails the weekly job, as does a shard that did not finish; the job is not a required
+check and never runs on pull requests. To run
 it locally (cargo-mutants
 27.1.0 and cargo-nextest; a few hours for all ~2,900 mutants on 16 threads):
 

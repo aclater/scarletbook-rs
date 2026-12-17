@@ -11,6 +11,13 @@ name: Mutation testing
 # into 16 shards and each weekly run takes four of them, rotating: every mutant is tested
 # once every four weeks. Each job stops itself before its time limit, so its report is kept
 # even when it did not finish.
+#
+# Some mutants are known to survive: untested behaviour with an issue, and mutants no
+# exclude_re pattern can leave out without also hiding caught ones. They are listed, with a
+# count per file, function and change, in .cargo/mutants-known.toml. A shard job fails only
+# on an error; the `known` job then takes every shard's results together and fails if a shard
+# is missing or did not finish, or if a mutant is missed that is not listed, or more often
+# than listed (.github/scripts/mutants-known.py).
 
 on:
   schedule:
@@ -72,20 +79,21 @@ jobs:
           rc=0
           timeout --signal=INT 300m cargo mutants --package scarletbook --shard "$shard/16" \
             --sharding round-robin --jobs 2 --cargo-arg=--locked --no-shuffle || rc=$?
-          # Exit codes: 2 missed, 3 timeouts, 124 out of time; anything else is an error. Any
-          # missed mutant fails the job (it is not in the exclusions, so it is new), whatever the
-          # exit code, since timeouts or running out of time would otherwise hide it.
+          # Exit codes: 2 missed, 3 timeouts, 124 out of time; anything else is an error, which
+          # fails this job. Missed mutants are judged by the `known` job, against the list and
+          # over all shards; it also fails a shard that ran out of time.
           case $rc in
             0 | 2) ;;
             3) echo "::warning::some mutants timed out (mutants.out/timeout.txt)" ;;
             124) echo "::warning::out of time: the report covers part of the shard" ;;
             *) echo "::error::cargo mutants failed (exit $rc)" ;;
           esac
-          case $rc in 0 | 2 | 3 | 124) rc=0 ;; esac
-          if [[ -s mutants.out/missed.txt ]]; then
-            echo "::error::$(wc -l < mutants.out/missed.txt) missed mutants (mutants.out/missed.txt)"
-            rc=1
-          fi
+          # For the `known` job: the shard and its exit code, and every mutant of the crate
+          # (not only this shard's), to tell whether all of a listed key's mutants ran.
+          mkdir -p mutants.out
+          echo "{\"shard\": $shard, \"of\": 16, \"exit\": $rc}" > mutants.out/shard.json
+          cargo mutants --package scarletbook --list --json > mutants.out/all-mutants.json ||
+            echo "::warning::cargo mutants --list failed: no notices of counts that can be lowered"
           {
             echo '```'
             for f in caught missed timeout unviable; do
@@ -93,16 +101,39 @@ jobs:
             done
             echo '```'
             if [[ -s mutants.out/missed.txt ]]; then
-              echo 'Missed:'
+              echo 'Missed (compared with the known survivors in the `known` job):'
               echo '```'
               cat mutants.out/missed.txt
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
+          case $rc in 0 | 2 | 3 | 124) ;; *) exit 1 ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: mutants-${{ matrix.job }}
           path: mutants.out
           if-no-files-found: ignore
+
+  # Every shard's results together, against .cargo/mutants-known.toml. Runs even when a shard
+  # job failed, so that the summary says what is missing.
+  known:
+    needs: mutants
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Missing artifacts are reported by the comparison, which then fails.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: mutants-*
+          path: results
+      # --expect: the number of shard jobs in the matrix above.
+      - name: Compare with the known survivors
+        run: |
+          python3 -I .github/scripts/mutants-known.py check .cargo/mutants-known.toml results \
+            --expect 4 --summary "$GITHUB_STEP_SUMMARY"
