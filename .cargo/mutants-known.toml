@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Mutants known to survive the weekly cargo-mutants run (#465): untested behaviour that has an
+# issue (I1, I2), and mutants that cannot change behaviour (E, P, R) but that no pattern in
+# `exclude_re` (.cargo/mutants.toml) can leave out without also hiding caught mutants of the
+# same file, function and change.
+#
+# .github/scripts/mutants-known.py compares each weekly run, all shards together, with this
+# list. One entry per key: `file`, `function` and `mutant` (the change, as in cargo-mutants'
+# name `<file>:<line>:<col>: <change> in <function>`), never a line or column, which move with
+# every edit; `count`, how many mutants of that key are missed; `class` (E equivalent, R
+# redundant check, P unobservable, I1/I2 untested) and `issue`, the tracking issue. The run
+# fails if a key is missed more often than its count, or is not listed; if fewer are missed
+# (and every mutant of the key ran), its summary says the count can be lowered.
+#
+# Limit: the check counts. If one mutant of a key becomes caught and another of the same key
+# becomes missed, the count is unchanged and the check does not notice.
+#
+# Filling or refreshing the list from a run: download its `mutants-*` artifacts, then
+#
+#     cat mutants-*/missed.txt > missed.txt
+#     python3 -I .github/scripts/mutants-known.py list missed.txt
+#
+# prints one entry per key with its count; fill in each `class` and `issue` before committing.
+# A weekly run covers a quarter of the shards, so a full list wants four consecutive runs
+# (or one `cargo mutants` run over every mutant).
+#
+# Example:
+#
+#     [[missed]]
+#     file = "crates/scarletbook/src/seek.rs"
+#     function = "locate"
+#     mutant = "replace > with =="
+#     count = 4
+#     class = "I2"
+#     issue = 479
+
+# Empty until the first weekly run's results (2026-12-19) fill it.

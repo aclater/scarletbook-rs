@@ -166,6 +166,7 @@ jobs:
           python3 -I .github/scripts/fragments-test.py
           python3 -I .github/scripts/release-crates-test.py
           python3 -I .github/scripts/quickstart-test.py
+          python3 -I .github/scripts/mutants-known-test.py
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             python3 -I .github/scripts/fragments.py require "origin/$BASE_REF"
           else
