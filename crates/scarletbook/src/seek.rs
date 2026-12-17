@@ -946,7 +946,7 @@ pub(crate) fn locate<R: Read + Seek>(
         // below `hi`, so a record found lies in `[guess, hi)`. Every record of the read
         // counts: the last sector whose first record is below `first`, and the first after
         // it whose first record is not.
-        let (mut below, mut above, mut any) = (None, None, None);
+        let (mut below, mut above, mut any) = (None, false, None);
         let mut last: Option<(u64, u32)> = None;
         let (mut guess, mut size, mut final_read) = (guess, per, false);
         let left = FIRST_FRAME_BUDGET.saturating_sub(used);
@@ -1000,13 +1000,13 @@ pub(crate) fn locate<R: Read + Seek>(
                 any = any.or(Some((at + i, t)));
                 last = Some((at + i, t));
                 if t < first {
-                    (below, above) = (Some((at + i, t)), None);
-                } else if above.is_none() {
-                    // The first record at or past `first` after the last one below it. One
-                    // noted before any record below it is never read: a later record below
-                    // resets it, and without one `above` is read only where `below` is Some
-                    // (#465).
-                    above = Some((at + i, t));
+                    (below, above) = (Some((at + i, t)), false);
+                } else {
+                    // A record at or past `first` after the last one below it: only
+                    // whether there is one is read, not which. One seen before any record
+                    // below it is never read: a later record below resets `above`, and
+                    // without one it is read only where `below` is Some (#465).
+                    above = true;
                 }
             }
             if below.is_some() {
@@ -1025,7 +1025,7 @@ pub(crate) fn locate<R: Read + Seek>(
                 (lo, lo_t, found_lo) = (m, t, true);
                 (halved_lo, halved_hi) = (0, if moved == Some(false) { halved_hi + 1 } else { 0 });
                 moved = Some(false);
-                if above.is_some() {
+                if above {
                     // Frame `first` starts within this read: done.
                     break;
                 }
