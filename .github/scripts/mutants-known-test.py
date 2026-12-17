@@ -56,10 +56,11 @@ def shard(root, job, n, results, exit=2, baseline="Success", finished=True, unte
     return d
 
 
-def run(*args):
+def run(cwd, *args):
+    """The script in `cwd`, so that the paths it prints are relative."""
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
     return subprocess.run([sys.executable, "-I", str(SCRIPT), *map(str, args)],
-                          capture_output=True, text=True, env=env)
+                          cwd=cwd, capture_output=True, text=True, env=env)
 
 
 # A complete run of four shards: two of the three locate mutants missed (listed: 2), the
@@ -82,7 +83,7 @@ def case(name, shards, known=KNOWN, expect=4):
             if kw is not None:
                 shard(t / "results", job, 4 + job, **kw)
         summary = t / "summary.md"
-        r = run("check", t / "known.toml", t / "results", "--expect", expect, "--summary", summary)
+        r = run(t, "check", "known.toml", "results", "--expect", expect, "--summary", summary)
         out = r.stdout + r.stderr + (summary.read_text() if summary.exists() else "")
         print(f"--- {name}: exit {r.returncode}")
         print("\n".join("    " + x for x in r.stdout.strip().splitlines()))
@@ -159,7 +160,7 @@ def main():
         (t / "results").mkdir()
         for job, r in enumerate(BASE):
             shard(t / "results", job, 4 + min(job, 2), r)
-        r = run("check", t / "known.toml", t / "results", "--expect", 4)
+        r = run(t, "check", "known.toml", "results", "--expect", 4)
         print(f"--- a shard reported twice: exit {r.returncode}")
         print("\n".join("    " + x for x in r.stdout.strip().splitlines()))
         expect(r.returncode == 1 and "reported twice" in r.stdout, "a duplicate shard fails")
@@ -176,7 +177,7 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
         d = shard(t, 0, 0, {LOCATE[0]: "MissedMutant", LOCATE[1]: "MissedMutant", FIELD: "MissedMutant"})
-        r = run("list", d)
+        r = run(t, "list", d.name)
         print("--- list from a missed.txt")
         print("\n".join("    " + x for x in r.stdout.strip().splitlines()))
         expect(r.returncode == 0 and r.stdout.count("[[missed]]") == 2 and "count = 2" in r.stdout,
