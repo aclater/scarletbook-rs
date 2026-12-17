@@ -1,1 +1,1 @@
-| 2026-12-18 | `locate` drops a redundant condition (#465) | Seek index code only (`seek.rs`): a condition that never changed the result removed, no change in behaviour; own derivation from the code, found by the cargo-mutants triage. No new sources consulted. |
+| 2026-12-17 | `locate` drops a redundant condition (#465) | Seek index code only (`seek.rs`): a condition that never changed the result removed, no change in behaviour; own derivation from the code, found by the cargo-mutants triage. No new sources consulted. |
