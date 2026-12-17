@@ -1051,8 +1051,9 @@ pub(crate) fn locate<R: Read + Seek>(
         slow = if halve || gap(a_t, b_t).saturating_mul(2) <= before { 0 } else { slow + 1 };
         halve = slow >= 2;
     }
-    let chunk = chunk
-        .filter(|(at, bytes, _)| found_lo && (*at..*at + (bytes.len() / SECTOR_SIZE) as u64).contains(&lo));
+    // `chunk` holds `lo`: only a round that finds a record below `first` sets it, to the read
+    // that holds that record, and the same round sets `lo` to it (and `found_lo`); a round that
+    // finds none changes neither (#465).
     // For sizing the read that follows, the larger of the two: reading a few sectors too
     // many costs less than another call.
     let density = [density(anchor, previous, local), average]
