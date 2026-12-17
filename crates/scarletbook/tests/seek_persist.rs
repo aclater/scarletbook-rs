@@ -1556,3 +1556,54 @@ fn damage_records_at_their_bounds() {
     let loaded = load(5001);
     assert!(matches!(loaded, Err(Error::InvalidArgument("seek index damage record invalid"))), "{loaded:?}");
 }
+
+/// `plain`, saved bytes of an empty index whose interval covers its whole area (one
+/// boundary) and without seek hints, made complete: its one checkpoint (`a` 0, nothing
+/// before it), an end state at `a` 0 counting `counted` malformed sectors, these malformed
+/// LSNs, and room for the checksum.
+fn complete_in_one_checkpoint(plain: &[u8], counted: u64, malformed: &[u32]) -> Vec<u8> {
+    let mut bytes = plain[..80].to_vec();
+    bytes[14] |= 1;
+    put_u32(&mut bytes, 36, 1);
+    put_u32(&mut bytes, 48, malformed.len() as u32);
+    bytes[72..80].copy_from_slice(&counted.to_le_bytes());
+    bytes.extend_from_slice(&[0; 24]);
+    for &m in malformed {
+        bytes.extend_from_slice(&m.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0; 8]);
+    bytes
+}
+
+/// Small enough for Miri (#465, surviving mutants), reading no sector: a complete index's
+/// end state counts at most the area's sectors as malformed. In an area of 48 sectors from
+/// LSN 16, one counting all 48 (kept) loads, and one counting 49 is refused as an end state,
+/// before the malformed LSNs are compared with it. In an area of 10 000 sectors from LSN
+/// 10 000, one counting 10 001 with its first 4096 kept, which the LSNs alone would let
+/// load, is refused; one counting 10 000 loads. Under Miri, without the 10 000.
+#[test]
+fn an_end_state_counting_more_malformed_sectors_than_the_area_is_refused() {
+    let (image, mut area) = harness::seek_area();
+    let n = image.sector_count();
+    area.audio_start_lsn = 16;
+    let plain = AreaIndex::new(&area, n, IndexOptions::new().with_interval(64)).unwrap().to_bytes();
+    let all: Vec<u32> = (16..64).collect();
+    let load = |counted: u64| load_forged(&area, n, complete_in_one_checkpoint(&plain, counted, &all));
+    let index = load(48).unwrap();
+    assert_eq!((index.is_complete(), index.checkpoint_count()), (true, 1));
+    let loaded = load(49);
+    assert!(matches!(loaded, Err(Error::InvalidArgument("seek index end state invalid"))), "{loaded:?}");
+
+    if cfg!(miri) {
+        return;
+    }
+    let (_, mut area) = harness::seek_area();
+    (area.audio_start_lsn, area.audio_end_lsn) = (10_000, 19_999);
+    let n = 20_000;
+    let plain = AreaIndex::new(&area, n, IndexOptions::new().with_interval(10_000)).unwrap().to_bytes();
+    let kept: Vec<u32> = (10_000..10_000 + 4096).collect();
+    let load = |counted: u64| load_forged(&area, n, complete_in_one_checkpoint(&plain, counted, &kept));
+    assert!(load(10_000).unwrap().is_complete());
+    let loaded = load(10_001);
+    assert!(matches!(loaded, Err(Error::InvalidArgument("seek index end state invalid"))), "{loaded:?}");
+}
