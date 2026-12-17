@@ -12,17 +12,23 @@
 # fails if a key is missed more often than its count, or is not listed; if fewer are missed
 # (and every mutant of the key ran), its summary says the count can be lowered.
 #
-# Limit: the check counts. If one mutant of a key becomes caught and another of the same key
-# becomes missed, the count is unchanged and the check does not notice.
+# Limits: the check counts.
+# - If one mutant of a key becomes caught and another of the same key becomes missed, the count
+#   is unchanged and the check does not notice.
+# - The counts are for all 16 shards, but a weekly run tests 4 of them (a different quarter
+#   each week). A key whose mutants are spread over several shards can have a new miss this
+#   week and still be within its count, with no other mutant changing. The check therefore
+#   prints the missed mutants of every listed key, by full name, with how many of the key's
+#   mutants the run tested.
 #
-# Filling or refreshing the list from a run: download its `mutants-*` artifacts, then
+# Filling or refreshing the list: from a FULL run (all 16 shards) on main with an empty
+# `exclude_re`. A weekly run covers only a quarter of the shards, so it does not fill the list.
+# Download the run's `mutants-*` artifacts (or take its mutants.out), then
 #
 #     cat mutants-*/missed.txt > missed.txt
 #     python3 -I .github/scripts/mutants-known.py list missed.txt
 #
 # prints one entry per key with its count; fill in each `class` and `issue` before committing.
-# A weekly run covers a quarter of the shards, so a full list wants four consecutive runs
-# (or one `cargo mutants` run over every mutant).
 #
 # Example:
 #
@@ -34,4 +40,4 @@
 #     class = "I2"
 #     issue = 479
 
-# Empty until the first weekly run's results (2026-12-19) fill it.
+# Empty until a full run on main fills it.

@@ -108,6 +108,8 @@ def main():
 
     rc, out = case("known misses within their counts", base())
     expect(rc == 0 and "Every missed mutant is on the list" in out, "known misses pass")
+    expect(all(f"  {x}" in out for x in (LOCATE[0], LOCATE[1], FIELD)) and "3 of 3 of the key's" in out,
+           "known misses are printed by name, with the key's coverage")
 
     s = base()
     s[0]["results"][HINT] = "MissedMutant"
@@ -134,7 +136,19 @@ def main():
     # The third locate mutant is not in any shard's results: as in a weekly run, which tests a
     # quarter of the shards, the key was not covered, so no notice.
     rc, out = case("an under-count where the key did not all run", s)
-    expect(rc == 0 and "::notice::" not in out, "a key that did not all run gets no notice")
+    expect(rc == 0 and "lower its count" not in out and "2 of 3 of the key's mutants tested" in out,
+           "a key that did not all run gets no notice that it can be lowered")
+
+    # A weekly run tests a quarter of the shards. Say the full run missed locate's 901 and 902
+    # (count 2), which are in shards not run this week, and this week's 900 is a new miss: it is
+    # within the count, so the run passes, but its name and the key's coverage are printed.
+    s = base()
+    del s[1]["results"][LOCATE[1]]
+    del s[2]["results"][LOCATE[2]]
+    rc, out = case("a new miss below the count, the key's other mutants not run", s)
+    expect(rc == 0 and f"::notice::missed 1 of the 2 listed (#479, I2), 1 of 3 of the key's mutants tested" in out
+           and f"  {LOCATE[0]}" in out,
+           "a new miss below the count passes, with its name and the key's coverage printed")
 
     rc, out = case("a missing shard", base(j3=None))
     expect(rc == 1 and "3 of 4 shards have results" in out, "a missing shard fails")

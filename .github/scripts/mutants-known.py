@@ -17,8 +17,13 @@ mutant of the crate, not only the shard's). It fails (exit 1) if
 
 A key is the file, the function and the change (`replace > with ==`) of a mutant's name,
 `<file>:<line>:<col>: <change> in <function>`, without the line and column, which move with
-every edit. The limit of counting: if one mutant of a key becomes caught and another of the
-same key becomes missed, the count stays the same and the check does not see it.
+every edit. Two limits of counting: if one mutant of a key becomes caught and another of the
+same key becomes missed, the count stays the same and the check does not see it. And the
+counts are for every mutant of the crate (all 16 shards), but a weekly run tests only 4 of the
+16 shards: a key with some mutants in other shards can have a new miss this week and still be
+within its count, with no other mutant changing. So the missed mutants of every listed key are
+printed too, by full name, with how many of the key's mutants this run tested, for a person
+to compare.
 
 Where a key's mutants were all tested in this run and fewer were missed than KNOWN lists, a
 notice says the entry can be lowered (or removed); that does not fail the run. Missed and
@@ -163,7 +168,7 @@ def check(args):
     tested_per_key = Counter(key(n) for n in tested)
     all_per_key = Counter(key(n) for n in everything) if everything is not None else None
 
-    failing, lower = [], []
+    failing, lower, within = [], [], []
     for k, names in sorted(missed.items()):
         allowed = known[k]["count"] if k in known else 0
         if len(names) > allowed:
@@ -171,15 +176,26 @@ def check(args):
             failing.append((k, why, sorted(names)))
     for k, e in sorted(known.items()):
         n = len(missed.get(k, []))
+        if n <= e["count"]:
+            within.append((k, e, sorted(missed.get(k, []))))
         # Only a key whose every mutant ran this time can be judged short.
         if n < e["count"] and all_per_key is not None and tested_per_key[k] == all_per_key[k]:
             lower.append((k, e, n))
+
+    def ran(k):
+        of = f" of {all_per_key[k]}" if all_per_key is not None else ""
+        return f"{tested_per_key[k]}{of} of the key's mutants tested"
 
     total_missed = sum(len(v) for v in missed.values())
     for p in problems:
         print(f"::error::incomplete run: {p}")
     for k, why, names in failing:
         print(f"::error::missed {len(names)}, {why}: {show(k)}")
+        for n in names:
+            print(f"  {n}")
+    for k, e, names in within:
+        print(f"::notice::missed {len(names)} of the {e['count']} listed (#{e['issue']}, {e['class']}), "
+              f"{ran(k)}: {show(k)}")
         for n in names:
             print(f"  {n}")
     if everything is None:
@@ -201,6 +217,14 @@ def check(args):
                 f.write("**Missed more often than listed, or not listed:**\n\n```\n")
                 for k, why, names in failing:
                     f.write(f"{show(k)}: missed {len(names)}, {why}\n")
+                    f.write("".join(f"  {n}\n" for n in names))
+                f.write("```\n\n")
+            if within:
+                f.write("**Listed, within their counts** (a new miss can hide here when not every "
+                        "mutant of the key ran):\n\n```\n")
+                for k, e, names in within:
+                    f.write(f"{show(k)}: missed {len(names)} of {e['count']} listed "
+                            f"(#{e['issue']}, {e['class']}), {ran(k)}\n")
                     f.write("".join(f"  {n}\n" for n in names))
                 f.write("```\n\n")
             if lower:
