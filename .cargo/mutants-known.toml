@@ -162,6 +162,17 @@ count = 1
 class = "I2"
 issue = 478
 
+# 3766:37 `ahead.len() + ready.len()`: fill runs only from next_decoded after ready.pop_front()
+# was None, so ready is empty and ahead - 0 == ahead + 0. Moved from exclude_re: the pattern also
+# hid the caught 3767:62.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackAudioCursor::fill"
+mutant = "replace + with -"
+count = 1
+class = "E"
+issue = 478
+
 # One of the two (3767:50) was triaged E, but rests on an invariant not proven from the code.
 [[missed]]
 file = "crates/scarletbook/src/audio.rs"
@@ -200,6 +211,18 @@ class = "I2"
 issue = 478
 
 # --- dst.rs (#482) ---
+# 834:41 and 834:74, the hist resize: hist only grows (16 * 4704 instead of 16 + 4704 per
+# channel); reads stay below output end + WINDOW, and the output is copied from the same slice;
+# the allocation is not reported by the dst API. Moved from exclude_re: the pattern also hid the
+# caught 838:58 and 849:69.
+[[missed]]
+file = "crates/scarletbook/src/dst.rs"
+function = "Coded<'b, W>::start"
+mutant = "replace + with *"
+count = 2
+class = "P"
+issue = 482
+
 # Lane::build_tables: 633:61: only the reserve_exact capacity changes, and nothing reads it. No
 # pattern: it would also hide the caught `f * HISTORY_BYTES` index mutants.
 [[missed]]
@@ -214,6 +237,17 @@ issue = 482
 file = "crates/scarletbook/src/dst.rs"
 function = "Lane::build_tables"
 mutant = "replace * with /"
+count = 1
+class = "E"
+issue = 482
+
+# 651:26 `d < used`: table d == used reads coefs 8 * used.. >= order, all 0 (read_filter zeroes
+# past order), so byte_table writes the zeros already pushed. Moved from exclude_re: the pattern
+# also hid the caught 640:18.
+[[missed]]
+file = "crates/scarletbook/src/dst.rs"
+function = "Lane::build_tables"
+mutant = "replace < with <="
 count = 1
 class = "E"
 issue = 482
@@ -254,6 +288,18 @@ function = "AreaIndex::hint"
 mutant = "replace < with <="
 count = 2
 class = "E"
+issue = 479
+
+# 1784:62 `m < below`: both loaders refuse an LSN at or past the limit, and both joining paths cut
+# the list below it first. 1785:50 `w[0] < w[1]`: both loaders refuse lsn <= previous, and scan
+# warnings come one per sector in LSN order. Moved from exclude_re: the pattern also hid the
+# caught 1787:61.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::malformed_fit"
+mutant = "replace < with <="
+count = 2
+class = "R"
 issue = 479
 
 # Needs 4096 kept malformed sectors and a forged index.
@@ -427,6 +473,16 @@ function = "AreaIndex::from_bytes"
 mutant = "replace || with &&"
 count = 3
 class = "I2"
+issue = 480
+
+# 154:67: only the Vec::with_capacity estimate changes; the bytes written are the same. Moved from
+# exclude_re: the pattern also hid the caught 273:60.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "AreaIndex::to_bytes"
+mutant = "replace + with *"
+count = 1
+class = "P"
 issue = 480
 
 # Needs a forged record with more than 4096 malformed sectors and an area start > 0.
