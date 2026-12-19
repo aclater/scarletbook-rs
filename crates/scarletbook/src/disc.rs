@@ -156,7 +156,8 @@ pub struct DiscOptions {
 }
 
 impl DiscOptions {
-    /// The default: the sector format is detected, and nothing is logged.
+    /// The default: the sector format is detected, nothing is logged, and the reads have a
+    /// cancellation token of their own.
     pub fn new() -> Self {
         Self::default()
     }
@@ -171,6 +172,15 @@ impl DiscOptions {
     /// Where to report from the start, sector format detection included (see [`crate::log`]).
     pub fn with_log(mut self, log: Log) -> Self {
         self.image = self.image.with_log(log);
+        self
+    }
+
+    /// The cancellation request of the disc's reads: `token` instead of a token of its own
+    /// ([`ImageOptions::with_cancel_token`]). Give every disc the same token, for example
+    /// one made from the application's stop flag with [`CancelToken::from_flag`], and one
+    /// request stops them all (see [A flag of the caller's](CancelToken#a-flag-of-the-callers)).
+    pub fn with_cancel_token(mut self, token: CancelToken) -> Self {
+        self.image = self.image.with_cancel_token(token);
         self
     }
 
@@ -279,7 +289,8 @@ impl<R: Read + Seek> Disc<R> {
 
     /// The cancellation request of this disc's reads, to cancel them from another thread
     /// (see [`CancelToken`]). Every disc of the image ([`Disc::share`], `clone`) has the
-    /// same: cancelling stops the reads of all of them and their cursors.
+    /// same: cancelling stops the reads of all of them and their cursors. It is the token
+    /// given to [`DiscOptions::with_cancel_token`], if any.
     pub fn cancel_token(&self) -> CancelToken {
         self.image.cancel_token()
     }

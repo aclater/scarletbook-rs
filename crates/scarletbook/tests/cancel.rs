@@ -490,3 +490,144 @@ fn progress_estimates_the_range_end() {
         }
     }
 }
+
+/// A 2-channel area for the caller-flag tests (#518): [`image`]'s, or under Miri a smaller
+/// one of plain frames only, which needs no DST decoding.
+fn flag_image() -> (Vec<u8>, u32) {
+    if !cfg!(miri) {
+        return (image(300), 300);
+    }
+    let n = 24;
+    let frames: Vec<PFrame> = (0..n)
+        .map(|k| PFrame { number: k, dst: false, data: vec![k as u8; 2 * FRAME_BYTES_PER_CHANNEL] })
+        .collect();
+    (
+        Spec {
+            channels: 2,
+            playtime: n,
+            tracks: vec![TrackSpec { start: 0, duration: n }],
+            audio: pack(&frames),
+        }
+        .build(),
+        n,
+    )
+}
+
+/// A caller's flag (#518) set from another thread stops a read in progress with
+/// `Cancelled` within [`BOUND`] sectors; cleared by the caller, the same cursor goes on to
+/// exactly the frames of an uncancelled read.
+#[test]
+fn a_caller_flag_from_another_thread() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    /// Counts bytes; at `at` bytes, once, tells the test and waits for it to go on.
+    struct Gate {
+        inner: Cursor<Vec<u8>>,
+        bytes: Arc<AtomicU64>,
+        at: Arc<AtomicU64>,
+        reached: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    }
+    impl Read for Gate {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            let bytes = self.bytes.fetch_add(n as u64, Ordering::SeqCst) + n as u64;
+            if bytes >= self.at.load(Ordering::SeqCst) {
+                if let Some((reached, go)) = self.reached.take() {
+                    reached.send(()).unwrap();
+                    go.recv().unwrap();
+                }
+            }
+            Ok(n)
+        }
+    }
+    impl Seek for Gate {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+    let (img, n) = flag_image();
+    let want = decoded(&mut Disc::open(Cursor::new(img.clone())).unwrap(), 0, n);
+    let flag = Arc::new(AtomicBool::new(false));
+    let (bytes, at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
+    let (reached_tx, reached_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let gate = Gate {
+        inner: Cursor::new(img),
+        bytes: Arc::clone(&bytes),
+        at: Arc::clone(&at),
+        reached: Some((reached_tx, go_rx)),
+    };
+    let mut disc =
+        Disc::options().with_cancel_token(CancelToken::from_flag(Arc::clone(&flag))).open(gate).unwrap();
+    // Well into the area, past the TOC reads.
+    at.store(bytes.load(Ordering::SeqCst) + 40 * S as u64, Ordering::SeqCst);
+    let (stopped_tx, stopped_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let c = disc.audio_cursor(Slot::TwoChannel, FrameSpan::Range(0, n), CursorOptions::new()).unwrap();
+        let (mut got, mut cancels) = (Vec::new(), 0);
+        // A cancelled read leaves the iterator usable: it goes on once the flag is cleared.
+        for r in disc.read_track_audio(c) {
+            match r {
+                Ok(f) => got.push(f),
+                Err(Error::Cancelled) => {
+                    cancels += 1;
+                    stopped_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        (got, cancels)
+    });
+    reached_rx.recv().unwrap();
+    flag.store(true, Ordering::Relaxed);
+    let requested = bytes.load(Ordering::SeqCst);
+    go_tx.send(()).unwrap();
+    stopped_rx.recv().unwrap();
+    let after = bytes.load(Ordering::SeqCst) - requested;
+    assert!(after <= BOUND * S as u64, "{after} bytes read after the request");
+    // The caller's store(false) withdraws the request.
+    flag.store(false, Ordering::Relaxed);
+    resume_tx.send(()).unwrap();
+    let (got, cancels) = reader.join().unwrap();
+    assert_eq!(cancels, 1);
+    assert_eq!(got, want);
+}
+
+/// One caller's flag stops two discs opened apart, one through `Image::options`, and the
+/// discs made from them; cleared, both read as without it. The token API is unchanged:
+/// `cancel_token` returns the given token, whose `cancel` and `withdraw` set the flag.
+#[test]
+fn one_caller_flag_for_two_discs() {
+    use std::sync::atomic::AtomicBool;
+    let (img, n) = flag_image();
+    let want = decoded(&mut Disc::open(Cursor::new(img.clone())).unwrap(), 0, n);
+    let flag = Arc::new(AtomicBool::new(false));
+    let token = CancelToken::from_flag(Arc::clone(&flag));
+    let mut a = Disc::options().with_cancel_token(token.clone()).open(Cursor::new(img.clone())).unwrap();
+    let image = scarletbook::Image::options()
+        .with_cancel_token(CancelToken::from_flag(Arc::clone(&flag)))
+        .open(scarletbook::ReadAtReader::new(Arc::<[u8]>::from(img.clone())))
+        .unwrap();
+    let mut b = Disc::from_image(image).unwrap();
+    let mut b_clone = b.clone();
+    let own = Disc::open(Cursor::new(img)).unwrap();
+    flag.store(true, Ordering::Relaxed);
+    for t in [a.cancel_token(), b.cancel_token(), b_clone.cancel_token()] {
+        assert!(t.is_cancelled());
+    }
+    assert!(!own.cancel_token().is_cancelled(), "a disc opened without it keeps its own");
+    assert!(matches!(a.track_audio(Slot::TwoChannel, 1).unwrap().next(), Some(Err(Error::Cancelled))));
+    assert!(matches!(b.track_audio(Slot::TwoChannel, 1).unwrap().next(), Some(Err(Error::Cancelled))));
+    assert!(matches!(b_clone.track_audio(Slot::TwoChannel, 1).unwrap().next(), Some(Err(Error::Cancelled))));
+    flag.store(false, Ordering::Relaxed);
+    assert_eq!(decoded(&mut a, 0, n), want);
+    assert_eq!(decoded(&mut b, 0, n), want);
+    // The token's own calls act on the caller's flag, through any disc that uses it.
+    b.cancel_token().cancel();
+    assert!(flag.load(Ordering::Relaxed) && a.cancel_token().is_cancelled());
+    a.cancel_token().withdraw();
+    assert!(!flag.load(Ordering::Relaxed) && !token.is_cancelled());
+    assert_eq!(decoded(&mut b_clone, 0, n), want);
+}

@@ -28,7 +28,57 @@ use crate::error::Error;
 ///
 /// The request stays until withdrawn: a caller that keeps the disc (or any disc of the
 /// image) withdraws it before reading again. A disc opened afresh, even of the same file,
-/// has a token of its own.
+/// has a token of its own, unless it is opened with one the caller gives
+/// ([`crate::DiscOptions::with_cancel_token`]).
+///
+/// # A flag of the caller's
+///
+/// An application that already has a stop flag of its own, an `Arc<AtomicBool>`, can make
+/// it the token of every disc it opens: [`CancelToken::from_flag`], then
+/// [`crate::DiscOptions::with_cancel_token`] (or [`crate::ImageOptions::with_cancel_token`])
+/// for each disc. One `store(true)` then stops the reads of all of them, as
+/// [`CancelToken::cancel`] would, and `store(false)` withdraws the request, as
+/// [`CancelToken::withdraw`] would, for every disc that uses the flag: the flag is shared,
+/// so clearing it resumes them all. The library only loads the flag (`Relaxed`), once per
+/// read of at most 32 sectors, as for a token of its own; it never sets or clears it.
+///
+/// ```no_run
+/// # fn main() -> Result<(), scarletbook::Error> {
+/// use std::sync::Arc;
+/// use std::sync::atomic::{AtomicBool, Ordering};
+/// use scarletbook::{CancelToken, Disc, Error, Slot};
+///
+/// let stop = Arc::new(AtomicBool::new(false)); // the application's Stop button
+/// let mut readers = Vec::new();
+/// for path in ["a.iso", "b.iso"] {
+///     let token = CancelToken::from_flag(Arc::clone(&stop));
+///     let mut disc = Disc::options().with_cancel_token(token).open(std::fs::File::open(path)?)?;
+///     readers.push(std::thread::spawn(move || -> Result<u32, Error> {
+///         let mut frames = 0;
+///         for frame in disc.track_audio(Slot::TwoChannel, 1)? {
+///             match frame {
+///                 Ok(_) => frames += 1,
+///                 Err(Error::Cancelled) => break,
+///                 Err(e) => return Err(e),
+///             }
+///         }
+///         Ok(frames)
+///     }));
+/// }
+/// stop.store(true, Ordering::Relaxed); // stops both discs' reads
+/// for reader in readers {
+///     let _frames = reader.join().expect("reader thread")?;
+/// }
+/// stop.store(false, Ordering::Relaxed); // discs that use the flag may read again
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Nothing here writes files: the output writers (`scarletbook::output`, `output` feature)
+/// write into the `Write` the caller gives them, so a cancelled export leaves that sink
+/// with what was written so far. To leave no partial file, write to a temporary file in
+/// the target directory and rename it into place only on success (for example
+/// `tempfile::NamedTempFile::persist`, which also removes the file on drop).
 ///
 /// ```no_run
 /// # fn main() -> Result<(), scarletbook::Error> {
@@ -55,9 +105,13 @@ use crate::error::Error;
 pub struct CancelToken(Arc<AtomicBool>);
 
 impl CancelToken {
-    /// A token of its own, not yet cancelled.
-    pub(crate) fn new() -> Self {
-        Self::default()
+    /// A token that is the caller's `flag` (see [A flag of the
+    /// caller's](CancelToken#a-flag-of-the-callers)): cancellation is requested while it
+    /// holds `true`. [`CancelToken::cancel`] and [`CancelToken::withdraw`] set and clear
+    /// that flag, so they act on every token made from it, and storing to the flag acts
+    /// like them.
+    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
     }
 
     /// Requests that the reads of the image stop, until [`CancelToken::withdraw`].
@@ -301,13 +355,21 @@ mod tests {
 
     #[test]
     fn token_and_progress() {
-        let t = CancelToken::new();
+        let t = CancelToken::default();
         let u = t.clone();
         assert!(t.check().is_ok());
         u.cancel();
         assert!(matches!(t.check(), Err(Error::Cancelled)));
         t.withdraw();
         assert!(!u.is_cancelled());
+        let flag = Arc::new(AtomicBool::new(false));
+        let (a, b) = (CancelToken::from_flag(Arc::clone(&flag)), CancelToken::from_flag(Arc::clone(&flag)));
+        flag.store(true, Ordering::Relaxed);
+        assert!(matches!(a.check(), Err(Error::Cancelled)) && b.is_cancelled());
+        b.withdraw();
+        assert!(!flag.load(Ordering::Relaxed) && a.check().is_ok());
+        a.cancel();
+        assert!(flag.load(Ordering::Relaxed));
         let p = Progress::default();
         p.set(10, 4);
         assert_eq!(p.get(), (10, 10));
