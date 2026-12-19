@@ -26,6 +26,8 @@ profile = "mutants"
 # out this way (cargo-mutants 27.1.0 does not filter them).
 exclude_re = [
     # --- Cannot change behaviour (E equivalent, R redundant check, P unobservable): each with its reason. ---
+    # Each pattern hides missed mutants only (checked against the full run on b878c74). One that
+    # would also hide a caught mutant goes, and its missed ones go to .cargo/mutants-known.toml.
     # P: Blocks after running a pool job instead of only when none ran, and spins with yield otherwise: same frame returned, no log/Progress/count change, only CPU scheduling
     "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace != with == in pool::Job::wait$",
     # E: Hint samples satisfy t < first (AreaIndex::hint filters s.1 < first, sp.first == first), so t<=first equals t<first.
@@ -44,8 +46,6 @@ exclude_re = [
     "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace > with >= in AreaCursor::suspect$",
     # E: Used only in debug_assert!s of an invariant that holds (one stored entry per held position): true removes a check that never fires; no output changes.
     "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace TrackAudioCursor::stored_in_step -> bool with true$",
-    # E: fill runs only from next_decoded after ready.pop_front() was None, so ready is empty and ahead-0 == ahead+0.
-    "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\+ with - in TrackAudioCursor::fill$",
     # E: With playtime > 0 and end >= playtime the proportional formula gives >= stop, which set_progress_end clamps to end_lsn (== stop); playtime == 0 still gives stop
     "^crates/scarletbook/src/audio\\.rs:\\d+:\\d+: replace \\|\\| with && in TrackCursor::estimated$",
     # R: Opening::Continues comes only from opening(), whose reuses() requires reusable() on the same cursor and arguments; only a forged doc(hidden) Opening could differ
@@ -58,8 +58,6 @@ exclude_re = [
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace - with \\+ in Lane::build_tables$",
     # E: When lanes.len() == frames.len(), resize_with to the same length is a no-op.
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace < with <= in DstDecoder::group_with$",
-    # E: Table d==used reads coefs 8*used.. >= order, all 0 (read_filter zeroes past order), so byte_table writes the zeros already pushed.
-    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace < with <= in Lane::build_tables$",
     # E: NO_PROBE.scaled is never read: decoded channels' probes are refilled on the first span (keys start at usize::MAX, fill overwrites all scaled), other channels are skipped (ch < NCH).
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace << with >>$",
     # P: Only skips/adds reserve_exact (Vec capacity); the pushes that follow grow the Vecs anyway, contents identical.
@@ -70,8 +68,6 @@ exclude_re = [
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace > with >= in Lane::build_tables$",
     # P: u==4 then also adds tables 4..7, which are zero beyond every filter's used count (build_tables clears them); same sums. fast_loop_matches_general_* (u=4/8/16) proves it.
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace > with >= in shares$",
-    # P: hist only grows (16*4704 vs 16+4704 per channel); reads stay below output end + WINDOW, already present; output copied from the same slice. Allocation not reported by dst API.
-    "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace \\+ with \\* in Coded<'b, W>::start$",
     # E: (v << 1) has bit 0 clear and bit_at returns 0 or 1: disjoint bits, | and ^ give the same value.
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace \\| with \\^ in Bits<'a>::read$",
     # E: bits < 1<<r, so (1<<r)|bits == (1<<r)^bits.
@@ -82,8 +78,6 @@ exclude_re = [
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace byte_lut -> bool with false$",
     # P: Lut vs ScaledLut form, private; fill and decode both use byte_lut so stay consistent; fast_loop_matches_general_* (every nch, both Words) checks the form chosen vs run_general.
     "^crates/scarletbook/src/dst\\.rs:\\d+:\\d+: replace byte_lut -> bool with true$",
-    # R: m < below: both loaders refuse an LSN at or past the limit, and both joining paths cut the list below it first. w[0] < w[1]: both loaders refuse lsn <= previous; scan warnings come one per sector in LSN order.
-    "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::malformed_fit$",
     # E: Claim LSNs (locate's lo < hi, hints and track starts filtered to [start,end), provisional boundaries of read sectors) are all below end; claims are not persisted.
     "^crates/scarletbook/src/seek\\.rs:\\d+:\\d+: replace < with <= in AreaIndex::reaches$",
     # E: Numbered keys are distinct grid boundaries > frontier >= start (k>=1), at most boundaries-1, and prune keeps none <= frontier: len<most always holds
@@ -100,8 +94,6 @@ exclude_re = [
     "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace - with / in AreaIndex::start_lsn_with$",
     # R: ptr_eq&&nonempty: joins sees identical runs, agree, last>held false -> None; other empty: joins returns None at checkpoints.last()?; same outcome.
     "^crates/scarletbook/src/seek/damage\\.rs:\\d+:\\d+: replace \\|\\| with && in AreaIndex::join_damage$",
-    # P: Only the Vec::with_capacity estimate in to_bytes changes; bytes written are the same.
-    "^crates/scarletbook/src/seek/persist\\.rs:\\d+:\\d+: replace \\+ with \\* in AreaIndex::to_bytes$",
     # E: (if v>=2 {3} else {1}) ^ 4 equals | 4 since 3 and 1 have no bit 2: known is 7 or 5 either way.
     "^crates/scarletbook/src/seek/persist\\.rs:\\d+:\\d+: replace \\| with \\^ in AreaIndex::from_bytes$",
     # E: The three flag terms are bits 0, 1 and 2 (u8::from, <<1, DAMAGED=4), disjoint, so ^ and | give the same byte.
