@@ -7,10 +7,12 @@ name: Mutation testing
 # no test checks. What is mutated, and the mutants left out with their reasons, are in
 # .cargo/mutants.toml. Weekly and on demand; never a required check.
 #
-# A full run is about 2,900 mutants, too many for one week's jobs, so the mutants are split
-# into 16 shards and each weekly run takes four of them, rotating: every mutant is tested
-# once every four weeks. Each job stops itself before its time limit, so its report is kept
-# even when it did not finish.
+# A full run is about 2,800 mutants (after the exclusions), too many for one week's jobs, so
+# the mutants are split into 32 shards of about 90 and each weekly run takes eight of them,
+# rotating: every mutant is tested once every four weeks. A hosted runner tests about 120 to
+# 140 mutants in its 300 minutes at --jobs 2 (run 50439030443, where shards of ~172 did not
+# finish), so a shard of ~90 leaves about 30 % to spare. Each job stops itself before its
+# time limit, so its report is kept even when it did not finish.
 #
 # Some mutants are known to survive: untested behaviour with an issue, and mutants no
 # exclude_re pattern can leave out without also hiding caught ones. They are listed, with a
@@ -25,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       cycle:
-        description: Which quarter of the shards to run (0-3); empty for this week's
+        description: Which quarter of the 32 shards to run (0-3, eight shards each); empty for this week's
         default: ""
 
 permissions:
@@ -46,11 +48,11 @@ defaults:
 
 jobs:
   mutants:
-    name: mutants (${{ matrix.job }} of 4)
+    name: mutants (${{ matrix.job }} of 8)
     strategy:
       fail-fast: false
       matrix:
-        job: [0, 1, 2, 3]
+        job: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-latest
     timeout-minutes: 330
     steps:
@@ -74,10 +76,10 @@ jobs:
             echo "::error::cycle must be 0, 1, 2 or 3"
             exit 1
           fi
-          shard=$(( CYCLE * 4 + JOB ))
-          echo "shard $shard/16" | tee -a "$GITHUB_STEP_SUMMARY"
+          shard=$(( CYCLE * 8 + JOB ))
+          echo "shard $shard/32" | tee -a "$GITHUB_STEP_SUMMARY"
           rc=0
-          timeout --signal=INT 300m cargo mutants --package scarletbook --shard "$shard/16" \
+          timeout --signal=INT 300m cargo mutants --package scarletbook --shard "$shard/32" \
             --sharding round-robin --jobs 2 --cargo-arg=--locked --no-shuffle || rc=$?
           # Exit codes: 2 missed, 3 timeouts, 124 out of time; anything else is an error, which
           # fails this job. Missed mutants are judged by the `known` job, against the list and
@@ -91,7 +93,7 @@ jobs:
           # For the `known` job: the shard and its exit code, and every mutant of the crate
           # (not only this shard's), to tell whether all of a listed key's mutants ran.
           mkdir -p mutants.out
-          echo "{\"shard\": $shard, \"of\": 16, \"exit\": $rc}" > mutants.out/shard.json
+          echo "{\"shard\": $shard, \"of\": 32, \"exit\": $rc}" > mutants.out/shard.json
           cargo mutants --package scarletbook --list --json > mutants.out/all-mutants.json ||
             echo "::warning::cargo mutants --list failed: no notices of counts that can be lowered"
           {
@@ -136,4 +138,4 @@ jobs:
       - name: Compare with the known survivors
         run: |
           python3 -I .github/scripts/mutants-known.py check .cargo/mutants-known.toml results \
-            --expect 4 --summary "$GITHUB_STEP_SUMMARY"
+            --expect 8 --summary "$GITHUB_STEP_SUMMARY"

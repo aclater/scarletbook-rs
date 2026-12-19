@@ -15,13 +15,13 @@
 # Limits: the check counts.
 # - If one mutant of a key becomes caught and another of the same key becomes missed, the count
 #   is unchanged and the check does not notice.
-# - The counts are for all 16 shards, but a weekly run tests 4 of them (a different quarter
+# - The counts are for all 32 shards, but a weekly run tests 8 of them (a different quarter
 #   each week). A key whose mutants are spread over several shards can have a new miss this
 #   week and still be within its count, with no other mutant changing. The check therefore
 #   prints the missed mutants of every listed key, by full name, with how many of the key's
 #   mutants the run tested.
 #
-# Filling or refreshing the list: from a FULL run (all 16 shards) on main with an empty
+# Filling or refreshing the list: from a FULL run (all 32 shards) on main with an empty
 # `exclude_re`. A weekly run covers only a quarter of the shards, so it does not fill the list.
 # Download the run's `mutants-*` artifacts (or take its mutants.out), then
 #
