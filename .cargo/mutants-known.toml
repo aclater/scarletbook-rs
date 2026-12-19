@@ -40,4 +40,437 @@
 #     class = "I2"
 #     issue = 479
 
-# Empty until a full run on main fills it.
+# Filled from a full run on main b878c74 (every mutant, empty `exclude_re`), keeping only the
+# mutants that the `exclude_re` of .cargo/mutants.toml does not leave out. Classes from the
+# triage on the tracking issues; the reasons there and in #509 give the details. Line:column
+# numbers in the comments are those of b878c74.
+
+# --- audio.rs (#478) ---
+# AreaCursor::begin: Read sizing after a provisional start: the same frames, other read sizes and
+# Progress counts.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace * with +"
+count = 1
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace * with /"
+count = 1
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace + with *"
+count = 5
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace + with -"
+count = 4
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace / with %"
+count = 4
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace / with *"
+count = 2
+class = "I2"
+issue = 478
+
+# The hint-sector check differs only if a mark changes between the load and the check.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::begin"
+mutant = "replace || with &&"
+count = 1
+class = "I2"
+issue = 478
+
+# from = L + 2 skips a damage checkpoint at exactly L + 2: an extra Warn line and another
+# resumed_from.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::next_frame"
+mutant = "replace - with +"
+count = 1
+class = "I2"
+issue = 478
+
+# 1554:53 (damage-checkpoint search from u, equivalence not proven) and 1673:85 (provisional
+# checkpoint back of 1: saved index bytes differ).
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::next_frame"
+mutant = "replace - with /"
+count = 2
+class = "I2"
+issue = 478
+
+# `lsn < r.until` (1634:73, 1650:36): the loop top clears the replay once next_lsn >= until,
+# before lsn = next_lsn is read, so lsn == until never has a replay. No exclude_re pattern: it
+# would also hide caught mutants of the same function and change.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::next_frame"
+mutant = "replace < with <="
+count = 2
+class = "E"
+issue = 478
+
+# Differs only if a share marks the sector between state_at's load and the check.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "AreaCursor::state_at"
+mutant = "replace || with &&"
+count = 1
+class = "I2"
+issue = 478
+
+# TrackAudioCursor::fill: Read-ahead: the same frames, other mid-read Progress and batching.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackAudioCursor::fill"
+mutant = "replace && with ||"
+count = 1
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackAudioCursor::fill"
+mutant = "replace + with *"
+count = 1
+class = "I2"
+issue = 478
+
+# One of the two (3767:50) was triaged E, but rests on an invariant not proven from the code.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackAudioCursor::fill"
+mutant = "replace > with >="
+count = 2
+class = "I2"
+issue = 478
+
+# TrackCursor::speculate: Which start a speculative read picks near hints, track starts and
+# provisional checkpoints.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackCursor::speculate"
+mutant = "replace && with ||"
+count = 3
+class = "I2"
+issue = 478
+
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackCursor::speculate"
+mutant = "replace > with >="
+count = 2
+class = "I2"
+issue = 478
+
+# TrackCursor::start_indexed: First read after an index resume sized differently: the same frames,
+# other Progress counts.
+[[missed]]
+file = "crates/scarletbook/src/audio.rs"
+function = "TrackCursor::start_indexed"
+mutant = "replace + with *"
+count = 3
+class = "I2"
+issue = 478
+
+# --- dst.rs (#482) ---
+# Lane::build_tables: 633:61: only the reserve_exact capacity changes, and nothing reads it. No
+# pattern: it would also hide the caught `f * HISTORY_BYTES` index mutants.
+[[missed]]
+file = "crates/scarletbook/src/dst.rs"
+function = "Lane::build_tables"
+mutant = "replace * with +"
+count = 1
+class = "E"
+issue = 482
+
+[[missed]]
+file = "crates/scarletbook/src/dst.rs"
+function = "Lane::build_tables"
+mutant = "replace * with /"
+count = 1
+class = "E"
+issue = 482
+
+# run_inline: 1431:14 `K * NCH <= UNROLL_BYTE`: picks the unrolled or the looped form of the same
+# 8 steps, both exact; only speed differs. No pattern: it would also hide caught mutants.
+[[missed]]
+file = "crates/scarletbook/src/dst.rs"
+function = "run_inline"
+mutant = "replace * with +"
+count = 1
+class = "E"
+issue = 482
+
+[[missed]]
+file = "crates/scarletbook/src/dst.rs"
+function = "run_inline"
+mutant = "replace * with /"
+count = 1
+class = "E"
+issue = 482
+
+# --- seek.rs (#479) ---
+# `samples[i * 1..]` also sees sample i, whose number is below `first`: find(>= end) is unchanged.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::hint"
+mutant = "replace + with *"
+count = 1
+class = "E"
+issue = 479
+
+# take_while s.1 < end: a sample == end is the first >= end, and the `next` branch already
+# returned; with pl == lsn the local density is (0, _) and the average is used, as with None.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::hint"
+mutant = "replace < with <="
+count = 2
+class = "E"
+issue = 479
+
+# Needs 4096 kept malformed sectors and a forged index.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::take_checkpoints"
+mutant = "replace < with <="
+count = 1
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::take_checkpoints"
+mutant = "replace || with &&"
+count = 1
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::verify"
+mutant = "replace && with ||"
+count = 1
+class = "I2"
+issue = 479
+
+# At lsn == end, `blocked` lies before end; at lsn == b, `marked` already finds b; the fingerprint
+# line needs lsn < end to be reached at all.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "AreaIndex::verify"
+mutant = "replace < with <="
+count = 3
+class = "E"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "HintRecorder::see"
+mutant = "replace < with =="
+count = 1
+class = "I2"
+issue = 479
+
+# A frame under assembly of exactly 65 536 bytes.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "Stored::add"
+mutant = "replace > with =="
+count = 1
+class = "I2"
+issue = 479
+
+# A frame under assembly of exactly 65 536 bytes.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "Stored::add"
+mutant = "replace > with >="
+count = 1
+class = "I2"
+issue = 479
+
+# Knots at the same LSN or frame: hostile or inconsistent TOCs only.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "bracket"
+mutant = "replace > with >="
+count = 3
+class = "I2"
+issue = 479
+
+# locate: Search tuning: other guesses, so other probes, L and sectors read; tests would pin
+# golden (lsn, reads, used) values.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace && with ||"
+count = 1
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace * with +"
+count = 5
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace * with /"
+count = 3
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace + with *"
+count = 4
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace + with -"
+count = 1
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace - with +"
+count = 4
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace - with /"
+count = 3
+class = "I2"
+issue = 479
+
+# Mixed: 900:41 (outer `reads < max`) is E, 984:35 is I2; listed as I2.
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace < with <="
+count = 2
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace > with <"
+count = 2
+class = "I2"
+issue = 479
+
+[[missed]]
+file = "crates/scarletbook/src/seek.rs"
+function = "locate"
+mutant = "replace > with =="
+count = 4
+class = "I2"
+issue = 479
+
+# --- seek/persist.rs (#480) ---
+# 607:34: at len == keep it drains ..0, nothing.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "AreaIndex::from_bytes"
+mutant = "replace > with >="
+count = 1
+class = "E"
+issue = 480
+
+# 442:17, 509:17, 510:17: the file is refused either way; only the error for a file cut inside the
+# list differs ("truncated").
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "AreaIndex::from_bytes"
+mutant = "replace || with &&"
+count = 3
+class = "I2"
+issue = 480
+
+# Needs a forged record with more than 4096 malformed sectors and an area start > 0.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "load_damage"
+mutant = "replace - with +"
+count = 1
+class = "I2"
+issue = 480
+
+# It only adds lsn == start, where `below` is 0, and `n == 0 || n != below` refuses it anyway.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "load_damage"
+mutant = "replace < with <="
+count = 1
+class = "E"
+issue = 480
+
+# 706:14: a valid record never has d == boundaries.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "load_damage"
+mutant = "replace > with =="
+count = 1
+class = "E"
+issue = 480
+
+# Mixed: 706:14 is E (as `> with ==`), 752:44 is I2 (refuses malformed_before == lsn - start,
+# which only forged records reach); listed as I2.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "load_damage"
+mutant = "replace > with >="
+count = 2
+class = "I2"
+issue = 480
+
+# 707:9 and 769:13: each check failed alone is still refused later, with the same error.
+[[missed]]
+file = "crates/scarletbook/src/seek/persist.rs"
+function = "load_damage"
+mutant = "replace || with &&"
+count = 2
+class = "E"
+issue = 480
