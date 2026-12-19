@@ -1011,6 +1011,35 @@ fn a_restarted_cursors_hints_are_refused_by_another_interval() {
     assert!(same.hint_count() > 0);
 }
 
+/// A cursor made from a complete index records no checkpoints, so its seek hints are all an
+/// index can take from it: an index of another interval, or of another area, refuses them
+/// unchanged, and one of the interval it was made from takes them (#476, #465).
+#[test]
+fn a_complete_index_cursors_hints_alone_are_refused_by_another_interval_or_area() {
+    let (image, playtime, _) = frames_disc(if cfg!(miri) { 16 } else { 60 });
+    let mut disc = Disc::open(Cursor::new(image)).unwrap();
+    let (area, n) = area(&disc);
+    let options = IndexOptions::new().with_interval(2).with_hints(1, 64);
+    let mut own = AreaIndex::new(&area, n, options).unwrap();
+    while !own.extend(disc.image_mut(), 64).unwrap() {}
+    let c = TrackCursor::open_range(&area, playtime / 2, playtime, n, CursorOptions::new().with_index(&own))
+        .unwrap();
+    assert!(matches!(c.resumed_from(), ResumedFrom::Checkpoint { .. }), "{:?}", c.resumed_from());
+    let (_, mut c) = read(&mut disc, c, usize::MAX);
+    let mut wrong = AreaIndex::new(&area, n, options.with_interval(3)).unwrap();
+    assert!(matches!(wrong.absorb(&mut c), Err(scarletbook::Error::InvalidArgument(_))));
+    assert_eq!(wrong.hint_count(), 0);
+    let mut other = area.clone();
+    other.slot = Slot::Multichannel;
+    let mut elsewhere = AreaIndex::new(&other, n, options).unwrap();
+    assert!(matches!(elsewhere.absorb(&mut c), Err(scarletbook::Error::InvalidArgument(_))));
+    assert_eq!(elsewhere.hint_count(), 0);
+    // An index of the interval it was made from takes them.
+    let mut same = AreaIndex::new(&area, n, options).unwrap();
+    same.absorb(&mut c).unwrap();
+    assert!(same.hint_count() > 0);
+}
+
 /// A cursor that starts afresh from the first sector, because a mark lies before the
 /// checkpoint it resumed from (#435), keeps the `Progress` handed out before its first read:
 /// it ends with every sector the reading went through.
