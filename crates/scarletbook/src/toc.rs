@@ -568,6 +568,24 @@ impl Area {
 /// | 2 | 0 | [`Stereo`](LoudspeakerLayout::Stereo) |
 /// | 5 | 3 | [`ThreeTwo`](LoudspeakerLayout::ThreeTwo) |
 /// | 6 | 4 | [`FivePointOne`](LoudspeakerLayout::FivePointOne) |
+///
+/// By channel count, for the counts that can give audio (1 to 6, specification 4, 4.8):
+///
+/// | Channel count | A layout is declared |
+/// |---|---|
+/// | 1 | never: always `Unspecified` |
+/// | 2 | with configuration 0 only ([`Stereo`](LoudspeakerLayout::Stereo)) |
+/// | 3 | never: always `Unspecified` |
+/// | 4 | never: always `Unspecified` |
+/// | 5 | with configuration 3 only ([`ThreeTwo`](LoudspeakerLayout::ThreeTwo)) |
+/// | 6 | with configuration 4 only ([`FivePointOne`](LoudspeakerLayout::FivePointOne)) |
+///
+/// `Unspecified` means the disc declares no arrangement: an area of 1, 3 or 4 channels
+/// never says which loudspeaker each channel belongs to, and neither does one of 2, 5 or 6
+/// channels with another configuration value. [`speakers`](LoudspeakerLayout::speakers)
+/// (and [`Area::channel_speakers`]) then gives `None`. Any loudspeaker a consumer assigns
+/// to such channels is its own choice, not the disc's. A channel count of 0 or above 6 has
+/// no layout either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LoudspeakerLayout {

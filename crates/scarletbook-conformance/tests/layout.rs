@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The loudspeaker layout of every corpus area (specification 3, 3.4.1): the defined
-//! combinations give their layouts, every other one is unspecified.
+//! The loudspeaker layout of every corpus area (specification 3, 3.4.1 item 2): the defined
+//! combinations give their layouts, every other one is unspecified. Only 2, 5 and 6 channels
+//! can declare a layout, each with one configuration value; 1, 3 and 4 never do (#519).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -29,7 +30,8 @@ fn corpus_area_layouts() {
             let config = u8::try_from(w["area_config"].as_u64().unwrap()).unwrap();
             assert_eq!((area.channel_count, area.area_config), (channels, config), "{id} {slot}");
             *seen.entry((channels, config)).or_default() += 1;
-            let (layout, speakers): (_, Option<&[Speaker]>) = match (channels, config) {
+            // The configuration is the low 3 bits of the area configuration byte.
+            let (layout, speakers): (_, Option<&[Speaker]>) = match (channels, config & 0x07) {
                 (2, 0) => (LoudspeakerLayout::Stereo, Some(&[FrontLeft, FrontRight])),
                 (5, 3) => (
                     LoudspeakerLayout::ThreeTwo,
@@ -56,6 +58,10 @@ fn corpus_area_layouts() {
             }
         }
     }
+    // The corpus covers both cases a consumer asks about: a channel count that never
+    // declares a layout, and the 5- and 6-channel layouts with their declaring values.
+    assert!(seen.keys().any(|&(c, _)| c == 4), "no 4-channel area");
+    assert!(seen.contains_key(&(5, 3)) && seen.contains_key(&(6, 4)), "no declared 5- or 6-channel layout");
     // The corpus's combinations: the three defined ones, 1, 3 and 4 channels, and
     // channel counts or configurations outside the table (0, 255, 6 with 0, 2 and 5 with 4).
     let want: BTreeMap<(u8, u8), usize> = [
