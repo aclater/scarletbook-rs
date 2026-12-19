@@ -101,10 +101,12 @@ pub(crate) enum ReadOutcome {
 pub struct ImageOptions {
     format: Option<SectorFormat>,
     log: Log,
+    cancel: Option<CancelToken>,
 }
 
 impl ImageOptions {
-    /// The default: the sector format is detected, and nothing is logged.
+    /// The default: the sector format is detected, nothing is logged, and the reads have a
+    /// cancellation token of their own.
     pub fn new() -> Self {
         Self::default()
     }
@@ -122,6 +124,17 @@ impl ImageOptions {
         self
     }
 
+    /// The cancellation request of the image's reads: `token` instead of a token of its own,
+    /// for example one made from a flag of the caller's with [`CancelToken::from_flag`], so
+    /// that one request stops the reads of every image and disc opened with it (see [A flag
+    /// of the caller's](CancelToken#a-flag-of-the-callers)). The discs made from the image
+    /// ([`crate::Disc::share`], `clone`) share it as they share a token of the image's own,
+    /// and [`Image::cancel_token`] returns it.
+    pub fn with_cancel_token(mut self, token: CancelToken) -> Self {
+        self.cancel = Some(token);
+        self
+    }
+
     /// Opens the image.
     ///
     /// # Errors
@@ -129,9 +142,10 @@ impl ImageOptions {
     /// [`Error::Io`] if the reader fails; without a chosen format,
     /// [`Error::NotScarletbook`] if no format matches.
     pub fn open<R: Read + Seek>(self, reader: R) -> Result<Image<R>, Error> {
+        let cancel = self.cancel.unwrap_or_default();
         match self.format {
-            Some(format) => Image::open_format(reader, format, self.log),
-            None => Image::detect(reader, self.log),
+            Some(format) => Image::open_format(reader, format, self.log, cancel),
+            None => Image::detect(reader, self.log, cancel),
         }
     }
 }
@@ -155,7 +169,7 @@ impl<R: Read + Seek> Image<R> {
         Image::options().open(reader)
     }
 
-    fn detect(mut reader: R, log: Log) -> Result<Self, Error> {
+    fn detect(mut reader: R, log: Log, cancel: CancelToken) -> Result<Self, Error> {
         let len = match reader.seek(SeekFrom::End(0)) {
             Ok(len) => len,
             Err(e) => {
@@ -177,7 +191,7 @@ impl<R: Read + Seek> Image<R> {
                 return Err(e.into());
             }
             if &sig == b"SACDMTOC" {
-                let image = Self::new(reader, format, len, log);
+                let image = Self::new(reader, format, len, log, cancel);
                 sb_log!(
                     &image.log,
                     Info,
@@ -195,7 +209,12 @@ impl<R: Read + Seek> Image<R> {
         Err(Error::NotScarletbook)
     }
 
-    fn open_format(mut reader: R, format: SectorFormat, log: Log) -> Result<Self, Error> {
+    fn open_format(
+        mut reader: R,
+        format: SectorFormat,
+        log: Log,
+        cancel: CancelToken,
+    ) -> Result<Self, Error> {
         let len = match reader.seek(SeekFrom::End(0)) {
             Ok(len) => len,
             Err(e) => {
@@ -203,7 +222,7 @@ impl<R: Read + Seek> Image<R> {
                 return Err(e.into());
             }
         };
-        let image = Self::new(reader, format, len, log);
+        let image = Self::new(reader, format, len, log, cancel);
         sb_log!(
             &image.log,
             Info,
@@ -216,7 +235,7 @@ impl<R: Read + Seek> Image<R> {
         Ok(image)
     }
 
-    fn new(reader: R, format: SectorFormat, len: u64, log: Log) -> Self {
+    fn new(reader: R, format: SectorFormat, len: u64, log: Log, cancel: CancelToken) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Image {
             reader,
@@ -227,7 +246,7 @@ impl<R: Read + Seek> Image<R> {
             pos: None,
             scratch: Vec::new(),
             log,
-            cancel: CancelToken::new(),
+            cancel,
             unreadable: UnreadableSectors::new(),
         }
     }
@@ -252,7 +271,8 @@ impl<R: Read + Seek> Image<R> {
     }
 
     /// The cancellation request of this image's reads (see [`CancelToken`]), shared with
-    /// the images of [`crate::Disc::share`] and of `clone`.
+    /// the images of [`crate::Disc::share`] and of `clone`: the one given to
+    /// [`ImageOptions::with_cancel_token`], if any.
     pub fn cancel_token(&self) -> CancelToken {
         self.cancel.clone()
     }

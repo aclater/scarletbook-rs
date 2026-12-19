@@ -238,6 +238,30 @@ and key match, so a re-rip with different audio bytes would get confirmed readin
 differ: key saved indexes by the image file's identity (path, size and modification time, or
 a content hash) as well.
 
+### Cancelling from another thread
+
+`disc.cancel_token()` gives the disc's `CancelToken`, shared by its clones and shares:
+`cancel()` from any thread makes every read call return `Error::Cancelled` within at most
+32 sectors (or one bounded read), and after `withdraw()` the cursor goes on where it stopped.
+An application with a stop flag of its own can give it to every disc it opens (1.4.0, #518):
+
+```rust
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use scarletbook::{CancelToken, Disc};
+
+let stop = Arc::new(AtomicBool::new(false));
+let disc = Disc::options()
+    .with_cancel_token(CancelToken::from_flag(Arc::clone(&stop)))
+    .open(std::fs::File::open("disc.iso")?)?;
+// ... on Stop, from any thread:
+stop.store(true, Ordering::Relaxed);  // every disc opened with `stop` returns Cancelled
+stop.store(false, Ordering::Relaxed); // and all of them may read again
+```
+
+The library writes no files: the output writers write into the `Write` you give them. To
+leave no partial file behind a cancelled export, write to a temporary file in the target
+directory and rename it into place on success (`tempfile::NamedTempFile::persist`).
+
 ### Unreadable sectors
 
 A reader of a damaged disc can tell the library which sectors could not be read
