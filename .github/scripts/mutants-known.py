@@ -19,8 +19,8 @@ A key is the file, the function and the change (`replace > with ==`) of a mutant
 `<file>:<line>:<col>: <change> in <function>`, without the line and column, which move with
 every edit. Two limits of counting: if one mutant of a key becomes caught and another of the
 same key becomes missed, the count stays the same and the check does not see it. And the
-counts are for every mutant of the crate (all 16 shards), but a weekly run tests only 4 of the
-16 shards: a key with some mutants in other shards can have a new miss this week and still be
+counts are for every mutant of the crate (all 32 shards), but a weekly run tests only 8 of the
+32 shards: a key with some mutants in other shards can have a new miss this week and still be
 within its count, with no other mutant changing. So the missed mutants of every listed key are
 printed too, by full name, with how many of the key's mutants this run tested, for a person
 to compare.

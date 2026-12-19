@@ -221,13 +221,14 @@ behaviour wants a test; one that cannot change behaviour (an equivalent mutant) 
 leave out alone are listed, with a count per file, function and change and their issue, in
 `.cargo/mutants-known.toml`. A missed mutant not in that list, or missed more often than
 listed, fails the weekly job, as does a shard that did not finish; the job is not a required
-check and never runs on pull requests. To run
+check and never runs on pull requests. The mutants are split into 32 shards of about 90; each
+weekly run tests eight of them, so a full rotation takes four weeks. To run
 it locally (cargo-mutants
 27.1.0 and cargo-nextest; a few hours for all ~2,900 mutants on 16 threads):
 
 ```sh
 cargo mutants -p scarletbook -j 4                  # all of them; report in mutants.out/
-cargo mutants -p scarletbook -j 4 --shard 0/16 --sharding round-robin   # one CI shard
+cargo mutants -p scarletbook -j 4 --shard 0/32 --sharding round-robin   # one CI shard
 ```
 
 GitHub Actions are pinned by full commit SHA with the version in a comment, and checkouts
