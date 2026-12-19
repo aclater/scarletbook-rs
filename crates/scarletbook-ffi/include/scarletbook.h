@@ -209,6 +209,14 @@
  Loudspeaker layouts (`sb_area_loudspeaker_layout`), from the channel count and the low 3
  bits of the area configuration byte (specification 3, 3.4.1). Any other combination has
  no defined layout: `SB_LAYOUT_UNSPECIFIED`, with both fields in `SbAreaInfo` as stored.
+
+ By channel count, for the counts that can give audio (1 to 6, specification 4, 4.8): 1, 3
+ and 4 channels never declare a layout and are always `SB_LAYOUT_UNSPECIFIED`; 2 channels
+ declare `SB_LAYOUT_STEREO` with configuration 0 only, 5 channels `SB_LAYOUT_THREE_TWO` with
+ configuration 3 only, and 6 channels `SB_LAYOUT_FIVE_POINT_ONE` with configuration 4 only.
+ `SB_LAYOUT_UNSPECIFIED` means the disc declares no arrangement, and
+ `sb_area_channel_speaker` gives `SB_SPEAKER_UNSPECIFIED` for each channel; any loudspeaker
+ a caller assigns to them is its own choice, not the disc's.
  */
 #define SB_LAYOUT_UNSPECIFIED 0
 
