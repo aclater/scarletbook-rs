@@ -47,6 +47,22 @@ capacity of specification 4, 4.8, the most plain DSD frames those sectors can ca
 frames per sector), for a plausibility check whose threshold the caller chooses; it reads
 nothing.
 
+An area's loudspeaker layout (`sb_area_loudspeaker_layout`, and each channel's loudspeaker
+with `sb_area_channel_speaker`) comes from its channel count and the low 3 bits of its
+area configuration byte (specification 3, 3.4.1). The disc can declare one only for these:
+
+| Channel count | Layout declared |
+|---|---|
+| 1, 3 or 4 | never: always `SB_LAYOUT_UNSPECIFIED` |
+| 2 | `SB_LAYOUT_STEREO`, with configuration 0 only |
+| 5 | `SB_LAYOUT_THREE_TWO`, with configuration 3 only |
+| 6 | `SB_LAYOUT_FIVE_POINT_ONE`, with configuration 4 only |
+
+Any other combination is `SB_LAYOUT_UNSPECIFIED`, and every channel of it
+`SB_SPEAKER_UNSPECIFIED`: the disc doesn't say which loudspeaker a channel is for, so a
+caller that labels them is making its own choice. The Rust API has the same table on
+`LoudspeakerLayout`.
+
 `sb_disc_read_sectors(disc, lsn, count, buf, cap)` copies the 2048-byte user data of
 logical sectors `[lsn, lsn + count)`, whatever the image's stored sector size (2048, 2054
 or 2064 bytes): the bytes a 2048-byte-sector copy of the image holds there, for example to
